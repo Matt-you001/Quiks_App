@@ -12,6 +12,7 @@ import { MathText } from "../components/MathText";
 import { PremiumFeatureDialog } from "../components/PremiumFeatureDialog";
 import { ClassroomLessonNotes } from "../components/ClassroomLessonNotes";
 import { ClassroomChat } from "../components/ClassroomChat";
+import { ClassroomExternalResults } from "../components/ClassroomExternalResults";
 import { appVariant } from "../lib/app-variant";
 import { getAcademicPackageAccess } from "../lib/academic-packages";
 import { createClassroomInvitationLink, createClassroomInvitationMessage } from "../lib/classroom-invite";
@@ -33,6 +34,7 @@ import {
   inviteStudentToClassroom,
   listClassroomActivities,
   listClassroomClasses,
+  publishApprovedClassroomActivity,
   removeClassroomMember,
   requestJoinClassroom,
   respondToClassroomMembership,
@@ -40,9 +42,10 @@ import {
   updateClassroomActivity,
 } from "../services/ai";
 import { getLocalizedSubjects, getSubjectDisplayName, validateTopicInput } from "../lib/subjects";
-import { parseDocxQuestions, parsePlainTextQuestions } from "../lib/question-document";
+import { extractDocxText, parseDocxQuestions, parsePlainTextQuestions } from "../lib/question-document";
 import type {
   ClassroomActivitySummary,
+  ClassroomReferenceMaterial,
   ClassroomAssessmentFormat,
   ClassroomExitPolicy,
   ClassroomDeliveryMode,
@@ -173,6 +176,8 @@ export default function ClassroomScreen() {
   const [customSubjectName, setCustomSubjectName] = useState("");
   const [customTopicLabel, setCustomTopicLabel] = useState("");
   const [questionCount, setQuestionCount] = useState("5");
+  const [objectiveQuestionCount, setObjectiveQuestionCount] = useState("3");
+  const [writtenQuestionCount, setWrittenQuestionCount] = useState("2");
   const [durationSeconds, setDurationSeconds] = useState("600");
   const [deadlineDate, setDeadlineDate] = useState("");
   const [deadlineTime, setDeadlineTime] = useState("");
@@ -217,10 +222,20 @@ export default function ClassroomScreen() {
   const [customQuestionMarkingGuide, setCustomQuestionMarkingGuide] = useState("");
   const [customQuestionMaxWords, setCustomQuestionMaxWords] = useState("500");
   const [customQuestionImage, setCustomQuestionImage] = useState<Question["image"]>();
+  const [referenceMaterials, setReferenceMaterials] = useState<ClassroomReferenceMaterial[]>([]);
+  const [activeReferenceMaterialId, setActiveReferenceMaterialId] = useState<string | null>(null);
+  const [referenceTitle, setReferenceTitle] = useState("");
+  const [referenceInstructions, setReferenceInstructions] = useState("");
+  const [referenceContent, setReferenceContent] = useState("");
+  const [referenceImage, setReferenceImage] = useState<Question["image"]>();
+  const [showReferenceForm, setShowReferenceForm] = useState(false);
+  const [importingReferenceDocument, setImportingReferenceDocument] = useState(false);
   const [importingQuestionDocument, setImportingQuestionDocument] = useState(false);
   const [candidateLoading, setCandidateLoading] = useState(false);
   const [hasStartedQuestionSelection, setHasStartedQuestionSelection] = useState(false);
   const [publishingAssignment, setPublishingAssignment] = useState(false);
+  const [administratorReviewRequired, setAdministratorReviewRequired] = useState(false);
+  const [administratorReviewLocked, setAdministratorReviewLocked] = useState(false);
   const [activityPublishError, setActivityPublishError] = useState<string | null>(null);
   const [classActionLoading, setClassActionLoading] = useState(false);
   const [openPicker, setOpenPicker] = useState<"startDate" | "startTime" | "deadlineDate" | "deadlineTime" | null>(null);
@@ -306,6 +321,16 @@ export default function ClassroomScreen() {
     () => classes.find((entry) => entry.classId === selectedClassId) ?? classes[0] ?? null,
     [classes, selectedClassId]
   );
+  useEffect(() => {
+    if (!selectedClass?.subjectName) return;
+    if (selectedClass.subjectId && localizedSubjects.some((subject) => subject.id === selectedClass.subjectId)) {
+      setUseCustomSubject(false);
+      setSubjectId(selectedClass.subjectId);
+      return;
+    }
+    setUseCustomSubject(true);
+    setCustomSubjectName(selectedClass.subjectName);
+  }, [localizedSubjects, selectedClass?.classId, selectedClass?.subjectId, selectedClass?.subjectName]);
   const pendingTeacherApprovals = useMemo(
     () => selectedClassDetails?.classroom.pendingTeacherApprovals ?? selectedClass?.pendingTeacherApprovals ?? [],
     [selectedClassDetails, selectedClass]
@@ -322,7 +347,54 @@ export default function ClassroomScreen() {
     );
   }, [classes, profile]);
   const desiredQuestionCount = Math.max(1, Number(questionCount) || 5);
-  const currentCandidateQuestion = candidateQuestions[0] ?? null;
+  const parsedObjectiveQuestionCount = Number(objectiveQuestionCount);
+  const parsedWrittenQuestionCount = Number(writtenQuestionCount);
+  const mixedQuestionCountsValid =
+    Number.isInteger(parsedObjectiveQuestionCount) &&
+    Number.isInteger(parsedWrittenQuestionCount) &&
+    parsedObjectiveQuestionCount > 0 &&
+    parsedWrittenQuestionCount > 0 &&
+    parsedObjectiveQuestionCount + parsedWrittenQuestionCount === desiredQuestionCount;
+  const desiredObjectiveQuestionCount = assessmentFormat === "objective"
+    ? desiredQuestionCount
+    : assessmentFormat === "mixed" && mixedQuestionCountsValid
+      ? parsedObjectiveQuestionCount
+      : 0;
+  const desiredWrittenQuestionCount = assessmentFormat === "written"
+    ? desiredQuestionCount
+    : assessmentFormat === "mixed" && mixedQuestionCountsValid
+      ? parsedWrittenQuestionCount
+      : 0;
+  const acceptedObjectiveQuestionCount = acceptedQuestions.filter((question) => question.type !== "written").length;
+  const acceptedWrittenQuestionCount = acceptedQuestions.filter((question) => question.type === "written").length;
+  const nextCandidateType: "objective" | "written" = assessmentFormat === "written"
+    ? "written"
+    : assessmentFormat === "mixed" && acceptedObjectiveQuestionCount >= desiredObjectiveQuestionCount
+      ? "written"
+      : "objective";
+  const remainingQuestionsOfNextType = nextCandidateType === "written"
+    ? desiredWrittenQuestionCount - acceptedWrittenQuestionCount
+    : desiredObjectiveQuestionCount - acceptedObjectiveQuestionCount;
+  const currentCandidateQuestion = candidateQuestions.find((question) => {
+    if (question.type === "written") return acceptedWrittenQuestionCount < desiredWrittenQuestionCount;
+    return acceptedObjectiveQuestionCount < desiredObjectiveQuestionCount;
+  }) ?? null;
+
+  useEffect(() => {
+    if (assessmentFormat !== "mixed" || !mixedQuestionCountsValid) return;
+    if (acceptedObjectiveQuestionCount >= desiredObjectiveQuestionCount) {
+      setCustomQuestionType("written");
+    } else if (acceptedWrittenQuestionCount >= desiredWrittenQuestionCount) {
+      setCustomQuestionType("objective");
+    }
+  }, [
+    acceptedObjectiveQuestionCount,
+    acceptedWrittenQuestionCount,
+    assessmentFormat,
+    desiredObjectiveQuestionCount,
+    desiredWrittenQuestionCount,
+    mixedQuestionCountsValid,
+  ]);
   const reviewQuestions = acceptedQuestions.slice(reviewPage * 5, reviewPage * 5 + 5);
   const reviewPageCount = Math.max(1, Math.ceil(acceptedQuestions.length / 5));
   const activeMembers = useMemo(
@@ -602,6 +674,8 @@ export default function ClassroomScreen() {
     setCustomQuestionExplanation("");
     setAssessmentMode("standard");
     setAssessmentFormat("objective");
+    setObjectiveQuestionCount("3");
+    setWrittenQuestionCount("2");
     setExitPolicy("warn_record");
     setAssessmentFormatDropdownOpen(false);
     setExitPolicyDropdownOpen(false);
@@ -625,6 +699,41 @@ export default function ClassroomScreen() {
     setCustomQuestionMarkingGuide("");
     setCustomQuestionMaxWords("500");
     setCustomQuestionImage(undefined);
+    setReferenceMaterials([]);
+    setActiveReferenceMaterialId(null);
+    setReferenceTitle("");
+    setReferenceInstructions("");
+    setReferenceContent("");
+    setReferenceImage(undefined);
+    setShowReferenceForm(false);
+    setImportingReferenceDocument(false);
+    setAdministratorReviewRequired(false);
+    setAdministratorReviewLocked(false);
+  };
+
+  const selectAssessmentFormat = (value: ClassroomAssessmentFormat) => {
+    setAssessmentFormat(value);
+    setCustomQuestionType(value === "written" ? "written" : "objective");
+    setCandidateQuestions([]);
+    setCandidateLoadError(null);
+    setActivityPublishError(null);
+    if (value === "mixed") {
+      const selectedObjectiveCount = acceptedQuestions.filter((question) => question.type !== "written").length;
+      const selectedWrittenCount = acceptedQuestions.filter((question) => question.type === "written").length;
+      if (
+        selectedObjectiveCount > 0 &&
+        selectedWrittenCount > 0 &&
+        selectedObjectiveCount + selectedWrittenCount === desiredQuestionCount
+      ) {
+        setObjectiveQuestionCount(String(selectedObjectiveCount));
+        setWrittenQuestionCount(String(selectedWrittenCount));
+      } else {
+        const objectiveCount = Math.max(1, Math.ceil(desiredQuestionCount / 2));
+        setObjectiveQuestionCount(String(objectiveCount));
+        setWrittenQuestionCount(String(Math.max(1, desiredQuestionCount - objectiveCount)));
+      }
+    }
+    setAssessmentFormatDropdownOpen(false);
   };
 
   const copyClassCode = async (classCode: string) => {
@@ -933,11 +1042,24 @@ export default function ClassroomScreen() {
     const requestTopicIds = topicSelection.topicIds;
     const requestTopicLabels = topicSelection.topicLabels;
 
+    if (assessmentFormat === "mixed" && !mixedQuestionCountsValid) {
+      const message = `Objective and written question counts must both be at least 1 and add up to ${desiredQuestionCount}.`;
+      setCandidateLoadError(message);
+      Alert.alert("Question split", message);
+      return;
+    }
+
+    if (remainingQuestionsOfNextType <= 0) {
+      const message = "The selected number of objective and written questions has already been reached.";
+      setCandidateLoadError(message);
+      Alert.alert("Question split", message);
+      return;
+    }
+
     setCandidateLoading(true);
     setCandidateLoadError(null);
     setHasStartedQuestionSelection(true);
     try {
-      const remainingCount = Math.max(1, desiredQuestionCount - acceptedQuestions.length);
       const response = await generateClassroomQuestionCandidates({
         teacherProfile: profile,
         classId: selectedClass.classId,
@@ -951,9 +1073,10 @@ export default function ClassroomScreen() {
         topicIds: focusMode === "topic" ? requestTopicIds : undefined,
         topicLabels: focusMode === "topic" ? requestTopicLabels : undefined,
         questionCount: desiredQuestionCount,
-        batchCount: Math.min(10, remainingCount),
+        batchCount: Math.min(6, remainingQuestionsOfNextType),
         assessmentFormat,
-        candidateType: assessmentFormat === "mixed" ? customQuestionType : assessmentFormat === "written" ? "written" : "objective",
+        candidateType: nextCandidateType,
+        referenceMaterial: referenceMaterials.find((reference) => reference.id === activeReferenceMaterialId),
       });
       if (!Array.isArray(response.questions) || response.questions.length === 0) {
         throw new Error(t(language, "unableLoadCandidateQuestions"));
@@ -964,6 +1087,7 @@ export default function ClassroomScreen() {
         ...response.questions.map((question, index) => ({
           ...question,
           id: `${question.id}-${Date.now()}-${current.length + index}`,
+          referenceMaterialId: activeReferenceMaterialId ?? undefined,
         })),
       ]);
     } catch (error) {
@@ -977,6 +1101,17 @@ export default function ClassroomScreen() {
   };
 
   const acceptCandidate = (question: Question) => {
+    const isWritten = question.type === "written";
+    if (
+      (isWritten && acceptedWrittenQuestionCount >= desiredWrittenQuestionCount) ||
+      (!isWritten && acceptedObjectiveQuestionCount >= desiredObjectiveQuestionCount)
+    ) {
+      Alert.alert(
+        "Question split reached",
+        `The selected number of ${isWritten ? "written" : "objective"} questions has already been accepted.`
+      );
+      return;
+    }
     const rawPoints = questionPointsDrafts[question.id] ?? String(question.points ?? 1);
     const points = Number(rawPoints);
     if (!rawPoints.trim() || !Number.isFinite(points) || points < 1 || points > 100) {
@@ -1004,7 +1139,9 @@ export default function ClassroomScreen() {
         return next;
       });
     }
-    setCandidateQuestions((current) => current.slice(1));
+    setCandidateQuestions((current) => currentCandidateQuestion
+      ? current.filter((question) => question.id !== currentCandidateQuestion.id)
+      : current.slice(1));
   };
 
   const removeAcceptedQuestion = (questionId: string) => {
@@ -1016,6 +1153,111 @@ export default function ClassroomScreen() {
     });
     setIsReviewingQuestions(false);
     setReviewPage(0);
+  };
+
+  const chooseReferenceImage = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["image/png", "image/jpeg", "image/webp"],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if ((asset.size ?? 0) > 750_000) {
+        Alert.alert("Image too large", "Choose a PNG, JPEG or WebP image no larger than 750 KB.");
+        return;
+      }
+      const mimeType = asset.mimeType === "image/png" || asset.mimeType === "image/webp" ? asset.mimeType : "image/jpeg";
+      const dataBase64 = Platform.OS === "web" && asset.file
+        ? await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = () => reject(new Error("The selected image could not be read."));
+            reader.onload = () => resolve(String(reader.result ?? "").split(",")[1] ?? "");
+            reader.readAsDataURL(asset.file!);
+          })
+        : await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      setReferenceImage({ name: asset.name, mimeType, dataBase64, altText: referenceTitle.trim() || "Classroom reference diagram" });
+    } catch (error) {
+      Alert.alert("Unable to add reference image", error instanceof Error ? error.message : "Please choose the image again.");
+    }
+  };
+
+  const importReferenceDocument = async () => {
+    setImportingReferenceDocument(true);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"],
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if ((asset.size ?? 0) > 6_000_000) throw new Error("Choose a Word or text file no larger than 6 MB.");
+      const isDocx = asset.name.toLowerCase().endsWith(".docx") || asset.mimeType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+      const content = isDocx
+        ? await extractDocxText(Platform.OS === "web" && asset.file
+            ? await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onerror = () => reject(new Error("The selected Word document could not be read."));
+                reader.onload = () => resolve(String(reader.result ?? "").split(",")[1] ?? "");
+                reader.readAsDataURL(asset.file!);
+              })
+            : await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 }))
+        : Platform.OS === "web" && asset.file
+          ? await asset.file.text()
+          : await FileSystem.readAsStringAsync(asset.uri);
+      setReferenceContent(content.slice(0, 50_000));
+      if (!referenceTitle.trim()) setReferenceTitle(asset.name.replace(/\.(docx|txt)$/i, ""));
+    } catch (error) {
+      Alert.alert("Unable to import reference", error instanceof Error ? error.message : "Please check the document and try again.");
+    } finally {
+      setImportingReferenceDocument(false);
+    }
+  };
+
+  const addReferenceMaterial = () => {
+    const title = referenceTitle.trim();
+    const content = referenceContent.trim();
+    if (!title) {
+      Alert.alert("Reference material", "Enter a title for the passage, diagram or other reference.");
+      return;
+    }
+    if (!content && !referenceImage) {
+      Alert.alert("Reference material", "Paste or import text, or upload an image.");
+      return;
+    }
+    const id = `reference-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const next: ClassroomReferenceMaterial = {
+      id,
+      title,
+      instructions: referenceInstructions.trim() || undefined,
+      type: content && referenceImage ? "mixed" : referenceImage ? "image" : "text",
+      content: content || undefined,
+      image: referenceImage,
+    };
+    setReferenceMaterials((current) => [...current, next]);
+    setActiveReferenceMaterialId(id);
+    setReferenceTitle("");
+    setReferenceInstructions("");
+    setReferenceContent("");
+    setReferenceImage(undefined);
+    setShowReferenceForm(false);
+  };
+
+  const removeReferenceMaterial = (referenceId: string) => {
+    const linkedCount = acceptedQuestions.filter((question) => question.referenceMaterialId === referenceId).length;
+    const remove = () => {
+      setReferenceMaterials((current) => current.filter((reference) => reference.id !== referenceId));
+      setAcceptedQuestions((current) => current.map((question) => question.referenceMaterialId === referenceId ? { ...question, referenceMaterialId: undefined } : question));
+      if (activeReferenceMaterialId === referenceId) setActiveReferenceMaterialId(null);
+    };
+    if (linkedCount === 0) {
+      remove();
+      return;
+    }
+    Alert.alert("Remove reference material?", `${linkedCount} linked question${linkedCount === 1 ? "" : "s"} will be unlinked.`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Remove", style: "destructive", onPress: remove },
+    ]);
   };
 
   const chooseCustomQuestionImage = async () => {
@@ -1074,6 +1316,19 @@ export default function ClassroomScreen() {
       const hasWritten = combined.some((question) => question.type === "written");
       const hasObjective = combined.some((question) => question.type !== "written");
       setAssessmentFormat(hasWritten && hasObjective ? "mixed" : hasWritten ? "written" : "objective");
+      const importedObjectiveCount = combined.filter((question) => question.type !== "written").length;
+      const importedWrittenCount = combined.filter((question) => question.type === "written").length;
+      if (hasWritten && hasObjective) {
+        const objectiveTarget = Math.min(
+          desiredQuestionCount - importedWrittenCount,
+          Math.max(importedObjectiveCount, Math.ceil(desiredQuestionCount / 2))
+        );
+        setObjectiveQuestionCount(String(objectiveTarget));
+        setWrittenQuestionCount(String(desiredQuestionCount - objectiveTarget));
+      } else {
+        setObjectiveQuestionCount(String(importedObjectiveCount));
+        setWrittenQuestionCount(String(importedWrittenCount));
+      }
       setIsReviewingQuestions(true);
       setReviewPage(0);
       const ignored = Math.max(0, parsed.questions.length - accepted.length);
@@ -1114,6 +1369,22 @@ export default function ClassroomScreen() {
       return;
     }
 
+    if (assessmentFormat === "mixed" && !mixedQuestionCountsValid) {
+      Alert.alert("Question split", `Objective and written question counts must both be at least 1 and add up to ${desiredQuestionCount}.`);
+      return;
+    }
+
+    if (
+      (customQuestionType === "written" && acceptedWrittenQuestionCount >= desiredWrittenQuestionCount) ||
+      (customQuestionType === "objective" && acceptedObjectiveQuestionCount >= desiredObjectiveQuestionCount)
+    ) {
+      Alert.alert(
+        "Question split reached",
+        `The selected number of ${customQuestionType} questions has already been added.`
+      );
+      return;
+    }
+
     if (customQuestionType === "written" && !customQuestionMarkingGuide.trim()) {
       Alert.alert("Written marking guide", "Add a marking guide before saving this written question.");
       return;
@@ -1131,6 +1402,7 @@ export default function ClassroomScreen() {
       type: customQuestionType,
       points: Math.round(customPoints * 100) / 100,
       image: customQuestionImage,
+      referenceMaterialId: activeReferenceMaterialId ?? undefined,
       options: customQuestionType === "objective" ? customQuestionOptions.map((option) => option.trim()) : [],
       answer: customQuestionType === "objective" ? answer : "",
       explanation: customQuestionType === "objective" ? customQuestionExplanation.trim() || t(language, "teacherAuthoredQuestion") : "",
@@ -1178,6 +1450,14 @@ export default function ClassroomScreen() {
       return;
     }
 
+    if (assessmentFormat === "mixed" && !mixedQuestionCountsValid) {
+      reportPublishError(
+        `Objective and written question counts must both be at least 1 and add up to ${desiredQuestionCount}.`,
+        "Question split"
+      );
+      return;
+    }
+
     if (acceptedQuestions.length < desiredQuestionCount) {
       reportPublishError(
         `${t(language, "acceptQuestionsBeforePublishing", { count: desiredQuestionCount })} ${acceptedQuestions.length} accepted so far.`
@@ -1201,13 +1481,33 @@ export default function ClassroomScreen() {
       points: Math.round(Number(questionPointsDrafts[question.id] ?? question.points ?? 1) * 100) / 100,
     }));
 
-    const hasWrittenQuestions = acceptedQuestions.some((question) => question.type === "written");
-    const hasObjectiveQuestions = acceptedQuestions.some((question) => question.type !== "written");
-    if ((assessmentFormat === "written" && hasObjectiveQuestions) || (assessmentFormat === "objective" && hasWrittenQuestions)
-      || (assessmentFormat === "mixed" && (!hasWrittenQuestions || !hasObjectiveQuestions))) {
+    const hasWrittenQuestions = acceptedWrittenQuestionCount > 0;
+    const hasObjectiveQuestions = acceptedObjectiveQuestionCount > 0;
+    if (assessmentFormat === "mixed" && (
+      acceptedObjectiveQuestionCount !== desiredObjectiveQuestionCount ||
+      acceptedWrittenQuestionCount !== desiredWrittenQuestionCount
+    )) {
       reportPublishError(
-        "Make the selected questions match the assessment format. Mixed activities need at least one objective and one written question.",
+        `Add exactly ${desiredObjectiveQuestionCount} objective and ${desiredWrittenQuestionCount} written questions before publishing. You currently have ${acceptedObjectiveQuestionCount} objective and ${acceptedWrittenQuestionCount} written.`,
+        "Question split"
+      );
+      return;
+    }
+    if ((assessmentFormat === "written" && hasObjectiveQuestions) || (assessmentFormat === "objective" && hasWrittenQuestions)) {
+      reportPublishError(
+        `Make every selected question ${assessmentFormat === "written" ? "written" : "objective"} to match the assessment format.`,
         "Assessment format"
+      );
+      return;
+    }
+
+    const unlinkedReference = referenceMaterials.find(
+      (reference) => !questionsForPublishing.some((question) => question.referenceMaterialId === reference.id)
+    );
+    if (unlinkedReference) {
+      reportPublishError(
+        `Link the reference material “${unlinkedReference.title}” to at least one question, or remove it before publishing.`,
+        "Reference material"
       );
       return;
     }
@@ -1350,6 +1650,8 @@ export default function ClassroomScreen() {
         },
         accessCode: cbtAccessCode.trim() || undefined,
         questions: questionsForPublishing.slice(0, desiredQuestionCount),
+        referenceMaterials,
+        administratorReviewRequired,
       };
 
       if (editingActivityId) {
@@ -1363,7 +1665,10 @@ export default function ClassroomScreen() {
       resetActivityBuilder();
       await refreshClassroomData();
       Alert.alert(
-        editingActivityId ? t(language, "activityUpdatedTitle") : activityType === "exam" ? "Exam published" : activityType === "test" ? t(language, "testPublishedTitle") : t(language, "assignmentPublishedTitle"),
+        administratorReviewRequired ? "Sent for administrator review" : editingActivityId ? t(language, "activityUpdatedTitle") : activityType === "exam" ? "Exam published" : activityType === "test" ? t(language, "testPublishedTitle") : t(language, "assignmentPublishedTitle"),
+        administratorReviewRequired
+          ? "The school administrator can now review the questions. Students will not see this activity until it is approved and published."
+          :
         editingActivityId
           ? t(language, "activityChangesSaved")
           : isTimedActivity(activityType)
@@ -1391,6 +1696,20 @@ export default function ClassroomScreen() {
       await refreshClassroomData();
     } catch (error) {
       Alert.alert(t(language, "classroomTitle"), error instanceof Error ? error.message : t(language, "unableDuplicateActivity"));
+    } finally {
+      setClassActionLoading(false);
+    }
+  };
+
+  const publishApprovedActivity = async (activity: ClassroomActivitySummary) => {
+    if (!profile) return;
+    setClassActionLoading(true);
+    try {
+      await publishApprovedClassroomActivity({ teacherProfile: profile, activityId: activity.activityId });
+      await refreshClassroomData();
+      Alert.alert("Activity published", "The administrator-approved activity is now available to the class according to its schedule.");
+    } catch (error) {
+      Alert.alert("Activity not published", error instanceof Error ? error.message : "Please try again.");
     } finally {
       setClassActionLoading(false);
     }
@@ -1448,6 +1767,8 @@ export default function ClassroomScreen() {
       setQuestionOrderMode(activity.questionOrderMode);
       setAssessmentMode(activity.assessmentMode ?? "standard");
       setAssessmentFormat(activity.assessmentFormat ?? "objective");
+      setObjectiveQuestionCount(String(details.questions.filter((question) => question.type !== "written").length));
+      setWrittenQuestionCount(String(details.questions.filter((question) => question.type === "written").length));
       setExitPolicy(activity.exitPolicy ?? "warn_record");
       setAttemptsAllowed(String(activity.attemptsAllowed ?? 1));
       setNavigationMode(activity.navigationMode ?? "free");
@@ -1464,7 +1785,11 @@ export default function ClassroomScreen() {
       setIncludeTeacherPackage(activity.offlineConfiguration?.includeTeacherPackage !== false);
       setAllowLocalResponseExport(activity.offlineConfiguration?.allowLocalResponseExport !== false);
       setShowOfflineQuestionPoints(activity.offlineConfiguration?.showQuestionPoints !== false);
+      setAdministratorReviewRequired(Boolean(activity.administratorReviewRequired));
+      setAdministratorReviewLocked(Boolean(activity.administratorReviewRequired));
       setAcceptedQuestions(details.questions);
+      setReferenceMaterials(details.referenceMaterials ?? []);
+      setActiveReferenceMaterialId(null);
       setQuestionPointsDrafts(Object.fromEntries(details.questions.map((question) => [question.id, String(question.points ?? 1)])));
       setCandidateQuestions([]);
       setIsReviewingQuestions(false);
@@ -1773,6 +2098,13 @@ export default function ClassroomScreen() {
                   )}
                 </View>
 
+                <ClassroomExternalResults
+                  profile={profile}
+                  classroom={selectedClass}
+                  members={activeMembers}
+                  onSaved={refreshClassroomData}
+                />
+
                 <View style={styles.card}>
                   <Pressable style={styles.sectionToggle} onPress={() => setActivityExpanded((current) => !current)}>
                     <Text style={styles.cardTitle}>{t(language, "createActivity")}</Text>
@@ -2040,18 +2372,36 @@ export default function ClassroomScreen() {
                             ["written", "Written only", "Marked by the teacher"],
                             ["mixed", "Objective and written", "Final score follows teacher marking"],
                           ].map(([value, label, hint]) => (
-                            <Pressable key={value} style={styles.dropdownOption} onPress={() => {
-                              setAssessmentFormat(value as ClassroomAssessmentFormat);
-                              setCustomQuestionType(value === "written" ? "written" : "objective");
-                              setAssessmentFormatDropdownOpen(false);
-                            }}>
+                            <Pressable key={value} style={styles.dropdownOption} onPress={() => selectAssessmentFormat(value as ClassroomAssessmentFormat)}>
                               <Text style={styles.dropdownOptionTitle}>{label}</Text>
                               <Text style={styles.dropdownOptionHint}>{hint}</Text>
                             </Pressable>
                           ))}
                         </View>
                       ) : null}
-                      {assessmentFormat === "mixed" ? <><Text style={styles.sectionLabel}>Next AI candidate type</Text><View style={styles.inlineActions}><PrimaryButton label="Objective" onPress={() => setCustomQuestionType("objective")} variant={customQuestionType === "objective" ? "primary" : "secondary"} style={styles.inlineButton}/><PrimaryButton label="Written" onPress={() => setCustomQuestionType("written")} variant={customQuestionType === "written" ? "primary" : "secondary"} style={styles.inlineButton}/></View></> : null}
+                      {assessmentFormat === "mixed" ? (
+                        <View style={styles.questionSplitCard}>
+                          <Text style={styles.sectionLabel}>Question split</Text>
+                          <View style={styles.dualInputRow}>
+                            <View style={styles.dualInputItem}>
+                              <Text style={styles.helperText}>Objective questions</Text>
+                              <TextInput value={objectiveQuestionCount} onChangeText={setObjectiveQuestionCount} keyboardType="number-pad" style={styles.input}/>
+                            </View>
+                            <View style={styles.dualInputItem}>
+                              <Text style={styles.helperText}>Written questions</Text>
+                              <TextInput value={writtenQuestionCount} onChangeText={setWrittenQuestionCount} keyboardType="number-pad" style={styles.input}/>
+                            </View>
+                          </View>
+                          <Text style={mixedQuestionCountsValid ? styles.helperText : styles.candidateErrorText}>
+                            {mixedQuestionCountsValid
+                              ? `${parsedObjectiveQuestionCount} objective + ${parsedWrittenQuestionCount} written = ${desiredQuestionCount} total.`
+                              : `Both counts must be at least 1 and add up to the total question count of ${desiredQuestionCount}.`}
+                          </Text>
+                          {mixedQuestionCountsValid && acceptedQuestions.length < desiredQuestionCount ? (
+                            <Text style={styles.helperText}>Next AI candidates: {nextCandidateType === "written" ? "Written" : "Objective"}</Text>
+                          ) : null}
+                        </View>
+                      ) : null}
 
                       <Text style={styles.sectionLabel}>Import a question paper</Text>
                       <PrimaryButton label="Upload Word or TXT" variant="secondary" onPress={importQuestionDocument} loading={importingQuestionDocument}/>
@@ -2113,9 +2463,47 @@ export default function ClassroomScreen() {
                         </View> : null}
                       </> : null}
 
+                      <View style={styles.questionCard}>
+                        <Text style={styles.sectionLabel}>Reference materials (optional)</Text>
+                        <Text style={styles.helperText}>Add a passage, story, essay, diagram, chart or other source that several questions will use. Select a reference before generating or adding its linked questions.</Text>
+                        {referenceMaterials.map((reference) => {
+                          const linkedCount = acceptedQuestions.filter((question) => question.referenceMaterialId === reference.id).length;
+                          return (
+                            <View key={reference.id} style={styles.referenceMaterialCard}>
+                              <Text style={styles.questionPrompt}>{reference.title}</Text>
+                              <Text style={styles.helperText}>{reference.type === "text" ? "Text reference" : reference.type === "image" ? "Image reference" : "Text and image"} · {linkedCount} linked question{linkedCount === 1 ? "" : "s"}</Text>
+                              {reference.content ? <Text style={styles.referencePreviewText} numberOfLines={4}>{reference.content}</Text> : null}
+                              {reference.image ? <Image source={{ uri: `data:${reference.image.mimeType};base64,${reference.image.dataBase64}` }} style={styles.questionImagePreview} resizeMode="contain"/> : null}
+                              <View style={styles.inlineActions}>
+                                <PrimaryButton label={activeReferenceMaterialId === reference.id ? "Selected for new questions" : "Use for new questions"} onPress={() => setActiveReferenceMaterialId(reference.id)} variant={activeReferenceMaterialId === reference.id ? "primary" : "secondary"} style={styles.inlineButton}/>
+                                <PrimaryButton label="Remove" onPress={() => removeReferenceMaterial(reference.id)} variant="ghost" style={styles.inlineButton}/>
+                              </View>
+                            </View>
+                          );
+                        })}
+                        {activeReferenceMaterialId ? <PrimaryButton label="New questions: no reference" variant="secondary" onPress={() => setActiveReferenceMaterialId(null)}/> : null}
+                        <PrimaryButton label={showReferenceForm ? "Close reference form" : "Add reference material"} variant="secondary" onPress={() => setShowReferenceForm((current) => !current)}/>
+                        {showReferenceForm ? (
+                          <View style={styles.referenceMaterialForm}>
+                            <Text style={styles.sectionLabel}>Reference title</Text>
+                            <TextInput value={referenceTitle} onChangeText={setReferenceTitle} placeholder="e.g. Study the water-cycle diagram" style={styles.input}/>
+                            <Text style={styles.sectionLabel}>Learner instructions</Text>
+                            <TextInput value={referenceInstructions} onChangeText={setReferenceInstructions} placeholder="Use this material to answer Questions 1–5" multiline style={[styles.input, styles.textAreaInput]}/>
+                            <Text style={styles.sectionLabel}>Passage, story, essay or source text</Text>
+                            <TextInput value={referenceContent} onChangeText={setReferenceContent} placeholder="Paste or type the reference text here" multiline style={[styles.input, styles.referenceTextArea]}/>
+                            <View style={styles.inlineActions}>
+                              <PrimaryButton label={importingReferenceDocument ? "Importing…" : "Import Word/text"} variant="secondary" onPress={importReferenceDocument} loading={importingReferenceDocument} style={styles.inlineButton}/>
+                              <PrimaryButton label={referenceImage ? "Replace diagram/image" : "Upload diagram/image"} variant="secondary" onPress={chooseReferenceImage} style={styles.inlineButton}/>
+                            </View>
+                            {referenceImage ? <View style={styles.questionImagePreviewWrap}><Image source={{ uri: `data:${referenceImage.mimeType};base64,${referenceImage.dataBase64}` }} style={styles.questionImagePreview} resizeMode="contain"/><PrimaryButton label="Remove image" variant="ghost" onPress={() => setReferenceImage(undefined)} compact/></View> : null}
+                            <PrimaryButton label="Save reference material" onPress={addReferenceMaterial}/>
+                          </View>
+                        ) : null}
+                      </View>
+
                       {showCustomQuestionForm ? (
                         <View style={styles.questionCard}>
-                          {assessmentFormat === "mixed" ? <><Text style={styles.sectionLabel}>Question type</Text><View style={styles.inlineActions}><PrimaryButton label="Objective" onPress={() => setCustomQuestionType("objective")} variant={customQuestionType === "objective" ? "primary" : "secondary"} style={styles.inlineButton}/><PrimaryButton label="Written" onPress={() => setCustomQuestionType("written")} variant={customQuestionType === "written" ? "primary" : "secondary"} style={styles.inlineButton}/></View></> : null}
+                          {assessmentFormat === "mixed" ? <><Text style={styles.sectionLabel}>Question type</Text><View style={styles.inlineActions}><PrimaryButton label="Objective" onPress={() => setCustomQuestionType("objective")} disabled={acceptedObjectiveQuestionCount >= desiredObjectiveQuestionCount} variant={customQuestionType === "objective" ? "primary" : "secondary"} style={styles.inlineButton}/><PrimaryButton label="Written" onPress={() => setCustomQuestionType("written")} disabled={acceptedWrittenQuestionCount >= desiredWrittenQuestionCount} variant={customQuestionType === "written" ? "primary" : "secondary"} style={styles.inlineButton}/></View></> : null}
                           <Text style={styles.sectionLabel}>{t(language, "promptLabel")}</Text>
                           <TextInput value={customQuestionPrompt} onChangeText={setCustomQuestionPrompt} placeholder={t(language, "enterYourQuestion")} placeholderTextColor="#8092A7" style={[styles.input, styles.textAreaInput]} multiline />
                           <Text style={styles.sectionLabel}>Marks for this question (1–100)</Text>
@@ -2182,9 +2570,18 @@ export default function ClassroomScreen() {
                               <Text style={styles.publishErrorText}>{activityPublishError}</Text>
                             </View>
                           ) : null}
+                          {selectedClass?.schoolId ? <View style={styles.questionCard}>
+                            <Text style={styles.sectionLabel}>School administrator review</Text>
+                            <Text style={styles.helperText}>Grant the school administrator access to review these questions before students can see the activity.</Text>
+                            <View style={styles.inlineActions}>
+                              <PrimaryButton label="Publish directly" variant={!administratorReviewRequired ? "primary" : "secondary"} onPress={() => setAdministratorReviewRequired(false)} disabled={administratorReviewLocked} style={styles.inlineButton}/>
+                              <PrimaryButton label="Send for review" variant={administratorReviewRequired ? "primary" : "secondary"} onPress={() => setAdministratorReviewRequired(true)} style={styles.inlineButton}/>
+                            </View>
+                            {administratorReviewLocked ? <Text style={styles.helperText}>This activity is already in the administrator-review workflow. Editing it will submit it for review again.</Text> : null}
+                          </View> : null}
                           <View style={styles.inlineActions}>
                             <PrimaryButton label={t(language, "reviewLabel")} variant="secondary" onPress={() => { setIsReviewingQuestions(true); setReviewPage(0); }} style={styles.inlineButton} />
-                            <PrimaryButton label={editingActivityId ? t(language, "saveChanges") : activityType === "exam" ? "Publish Exam" : activityType === "test" ? t(language, "publishTest") : t(language, "publishAssignment")} onPress={publishAssignment} loading={publishingAssignment} style={styles.inlineButton} />
+                            <PrimaryButton label={administratorReviewRequired ? "Submit for administrator review" : editingActivityId ? t(language, "saveChanges") : activityType === "exam" ? "Publish Exam" : activityType === "test" ? t(language, "publishTest") : t(language, "publishAssignment")} onPress={publishAssignment} loading={publishingAssignment} style={styles.inlineButton} />
                           </View>
                         </>
                       )}
@@ -2197,6 +2594,11 @@ export default function ClassroomScreen() {
                               {question.image ? <Image source={{ uri: `data:${question.image.mimeType};base64,${question.image.dataBase64}` }} style={styles.questionImagePreview} resizeMode="contain"/> : null}
                               <MathText value={question.prompt} textStyle={styles.questionPrompt} />
                               <Text style={styles.helperText}>{question.type === "written" ? "Written" : "Objective"}</Text>
+                              <Text style={styles.helperText}>Reference: {referenceMaterials.find((reference) => reference.id === question.referenceMaterialId)?.title ?? "None"}</Text>
+                              <View style={styles.chipRow}>
+                                <Pressable onPress={() => setAcceptedQuestions((current) => current.map((entry) => entry.id === question.id ? { ...entry, referenceMaterialId: undefined } : entry))} style={[styles.choiceChip, !question.referenceMaterialId ? styles.choiceChipActive : null]}><Text style={[styles.choiceChipText, !question.referenceMaterialId ? styles.choiceChipTextActive : null]}>No reference</Text></Pressable>
+                                {referenceMaterials.map((reference) => <Pressable key={`${question.id}-${reference.id}`} onPress={() => setAcceptedQuestions((current) => current.map((entry) => entry.id === question.id ? { ...entry, referenceMaterialId: reference.id } : entry))} style={[styles.choiceChip, question.referenceMaterialId === reference.id ? styles.choiceChipActive : null]}><Text style={[styles.choiceChipText, question.referenceMaterialId === reference.id ? styles.choiceChipTextActive : null]}>{reference.title}</Text></Pressable>)}
+                              </View>
                               <Text style={styles.sectionLabel}>Marks for this question (1–100)</Text>
                               <TextInput
                                 value={questionPointsDrafts[question.id] ?? String(question.points ?? 1)}
@@ -2279,6 +2681,12 @@ export default function ClassroomScreen() {
                 <Text style={styles.classMeta}>
                   {activityTypeLabel(activity.type, language)} | {getSubjectDisplayName(activity.subjectId, activity.subjectName, language)} | {activity.grade} | {t(language, "levelLabel")} {activity.level}
                 </Text>
+                {profile.role === "teacher" && activity.administratorReviewRequired ? <Text style={activity.reviewStatus === "changes_requested" ? styles.candidateErrorText : styles.classMeta}>
+                  {activity.reviewStatus === "pending_review" ? "Awaiting school administrator review" : activity.reviewStatus === "changes_requested" ? `Changes requested${activity.reviewComment ? `: ${activity.reviewComment}` : ""}` : activity.reviewStatus === "approved" ? "Approved — ready for you to publish" : activity.reviewStatus === "published" ? "Approved and published" : "Administrator review not submitted"}
+                </Text> : null}
+                {activity.externalResultEntry ? (
+                  <Text style={styles.classMeta}>Teacher-entered external result · {activity.submissionCount} student result{activity.submissionCount === 1 ? "" : "s"}</Text>
+                ) : null}
                 <Text style={styles.classMeta}>
                   {activity.status === "closed"
                     ? t(language, "closedLabel")
@@ -2288,10 +2696,11 @@ export default function ClassroomScreen() {
                         ? t(language, "startsLabel", { value: new Date(activity.startAt).toLocaleString() })
                         : t(language, "openUntilLabel", { value: new Date(activity.endAt).toLocaleString() })}
                 </Text>
-                <Text style={styles.classMeta}>{t(language, "questionsLabel", { count: activity.questionCount })}</Text>
+                {!activity.externalResultEntry ? <Text style={styles.classMeta}>{t(language, "questionsLabel", { count: activity.questionCount })}</Text> : null}
                 {profile.role === "teacher" ? (
                   <View style={styles.activityActionRow}>
-                    <PrimaryButton
+                    {activity.reviewStatus === "approved" ? <PrimaryButton label="Publish approved activity" onPress={() => void publishApprovedActivity(activity)} loading={classActionLoading} style={styles.activityActionButton} compact/> : null}
+                    {!activity.externalResultEntry ? <PrimaryButton
                       label={canEditScheduledActivity(activity) ? t(language, "edit") : t(language, "locked")}
                       variant="secondary"
                       onPress={() => editActivity(activity)}
@@ -2299,7 +2708,7 @@ export default function ClassroomScreen() {
                       style={styles.activityActionButton}
                       compact
                       disabled={!canEditScheduledActivity(activity)}
-                    />
+                    /> : null}
                     <PrimaryButton
                       label={t(language, "resultsAction")}
                       variant="secondary"
@@ -2307,13 +2716,13 @@ export default function ClassroomScreen() {
                       style={styles.activityActionButton}
                       compact
                     />
-                    <PrimaryButton
+                    {!activity.externalResultEntry ? <PrimaryButton
                       label={t(language, "duplicate")}
                       onPress={() => duplicateActivity(activity)}
                       loading={classActionLoading}
                       style={styles.activityActionButton}
                       compact
-                    />
+                    /> : null}
                     <PrimaryButton
                       label="Delete"
                       variant="ghost"
@@ -2356,6 +2765,7 @@ export default function ClassroomScreen() {
               profile={profile}
               classId={selectedClass.classId}
               className={selectedClass.className}
+              schoolLinked={Boolean(selectedClass.schoolId)}
               onActivityCreated={async () => {
                 await refreshClassroomData();
                 setClassroomPage("activities");
@@ -2937,8 +3347,20 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 10,
   },
+  questionSplitCard: {
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#C9DCE8",
+    backgroundColor: "#F4FAFC",
+    padding: 14,
+    gap: 8,
+  },
   questionImagePreviewWrap: { gap: 8 },
   questionImagePreview: { width: "100%", height: 240, borderRadius: 14, backgroundColor: "#EEF4F7" },
+  referenceMaterialCard: { borderRadius: 16, borderWidth: 1, borderColor: "#C9DCE8", backgroundColor: "#F4FAFC", padding: 12, gap: 8 },
+  referenceMaterialForm: { gap: 10, paddingTop: 4 },
+  referencePreviewText: { color: palette.slate, lineHeight: 20 },
+  referenceTextArea: { minHeight: 180, textAlignVertical: "top" },
   questionPrompt: {
     color: palette.ink,
     lineHeight: 22,

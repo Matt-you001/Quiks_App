@@ -1,0 +1,193 @@
+{
+  "profiles": {
+    "teacher-1": {
+      "profileId": "teacher-1",
+      "quiksId": "QX-T1",
+      "name": "Teacher",
+      "role": "teacher",
+      "schoolId": null,
+      "schoolMembershipId": null,
+      "appVariant": "teens",
+      "updatedAt": 1792128206225
+    },
+    "student-1": {
+      "profileId": "student-1",
+      "quiksId": "QX-S1",
+      "name": "Student",
+      "role": "student",
+      "schoolId": null,
+      "schoolMembershipId": null,
+      "appVariant": "teens",
+      "updatedAt": 1792128206208
+    }
+  },
+  "profileIdentities": {},
+  "classrooms": {
+    "cf7b373c-1df9-4a64-9a5f-14cfd966e00a": {
+      "id": "cf7b373c-1df9-4a64-9a5f-14cfd966e00a",
+      "classCode": "BDK782KF",
+      "className": "Secure CBT",
+      "teacherProfileId": "teacher-1",
+      "teacherName": "Teacher",
+      "schoolId": null,
+      "appVariant": "teens",
+      "createdAt": 1792128206161
+    }
+  },
+  "memberships": {
+    "0ca41a91-93fd-447a-ab87-78b3a8a76320": {
+      "membershipId": "0ca41a91-93fd-447a-ab87-78b3a8a76320",
+      "classId": "cf7b373c-1df9-4a64-9a5f-14cfd966e00a",
+      "profileId": "teacher-1",
+      "quiksId": "QX-T1",
+      "name": "Teacher",
+      "role": "teacher",
+      "status": "active",
+      "requestedBy": "teacher",
+      "createdAt": 1792128206161,
+      "joinedAt": 1792128206161
+    },
+    "bae569d3-a2ad-451a-9c20-ed9f6a26318d": {
+      "membershipId": "bae569d3-a2ad-451a-9c20-ed9f6a26318d",
+      "classId": "cf7b373c-1df9-4a64-9a5f-14cfd966e00a",
+      "profileId": "student-1",
+      "quiksId": "QX-S1",
+      "name": "Student",
+      "role": "student",
+      "status": "active",
+      "requestedBy": "teacher_invite_link",
+      "createdAt": 1792128206169,
+      "joinedAt": 1792128206169,
+      "updatedAt": 1792128206169
+    }
+  },
+  "activities": {
+    "bf087ac9-1135-4e7a-9050-66c5422f6705": {
+      "id": "bf087ac9-1135-4e7a-9050-66c5422f6705",
+      "classId": "cf7b373c-1df9-4a64-9a5f-14cfd966e00a",
+      "type": "test",
+      "title": "Mixed test",
+      "subjectId": "biology",
+      "subjectName": "Biology",
+      "usesCustomSubject": false,
+      "focusMode": "general",
+      "topicIds": [],
+      "topicLabels": [],
+      "customTopicLabels": [],
+      "usesCustomTopic": false,
+      "durationMinutes": 30,
+      "startAt": 1792128206178,
+      "endAt": 1792130006178,
+      "resultVisibility": "private",
+      "questionOrderMode": "same",
+      "assessmentMode": "standard",
+      "assessmentFormat": "mixed",
+      "attemptsAllowed": 1,
+      "navigationMode": "free",
+      "exitPolicy": "strict_submit",
+      "randomizeOptions": false,
+      "autoSubmit": true,
+      "passMark": 50,
+      "deliveryMode": "online",
+      "offlinePackageVersion": 1,
+      "questions": [
+        {
+          "id": "objective-1",
+          "prompt": "Which is a mammal?",
+          "type": "objective",
+          "points": 2,
+          "referenceMaterialId": "mammal-reference",
+          "options": [
+            "Whale",
+            "Shark"
+          ],
+          "answer": "Whale",
+          "explanation": "Whales breathe air."
+        },
+        {
+          "id": "written-1",
+          "prompt": "Explain mammalian respiration.",
+          "type": "written",
+          "points": 3,
+          "referenceMaterialId": "mammal-reference",
+          "options": [],
+          "answer": "",
+          "explanation": "",
+          "markingGuide": "Mentions lungs and gas exchange.",
+          "maxWords": 120
+        }
+      ],
+      "referenceMaterials": [
+        {
+          "id": "mammal-reference",
+          "title": "Mammalian respiration notes",
+          "instructions": "Use this note to answer both questions.",
+          "type": "text",
+          "content": "Mammals breathe air into lungs, where oxygen and carbon dioxide are exchanged.",
+          "linkedQuestionIds": [
+            "objective-1",
+            "written-1"
+          ]
+        }
+      ],
+      "questionCount": 2,
+      "teacherProfileId": "teacher-1",
+      "teacherName": "Teacher",
+      "createdAt": 1792128206178
+    }
+  },
+  "submissions": {
+    "80ac0551-ac49-4233-af5f-511b907be725": {
+      "submissionId": "80ac0551-ac49-4233-af5f-511b907be725",
+      "activityId": "bf087ac9-1135-4e7a-9050-66c5422f6705",
+      "profileId": "student-1",
+      "studentName": "Student",
+      "quiksId": "QX-S1",
+      "score": 80,
+      "gradingStatus": "finalized",
+      "pointsAwarded": 4,
+      "totalPoints": 5,
+      "answers": [
+        {
+          "questionId": "objective-1",
+          "answer": "Whale"
+        },
+        {
+          "questionId": "written-1",
+          "answer": "Mammals inhale air into lungs where gases are exchanged."
+        }
+      ],
+      "writtenGrades": [
+        {
+          "questionId": "written-1",
+          "awardedPoints": 2,
+          "feedback": "Good explanation."
+        }
+      ],
+      "correctAnswers": 1,
+      "totalQuestions": 2,
+      "timeTakenSeconds": 90,
+      "submittedAt": 1792128206209,
+      "attemptNumber": 1,
+      "autoSubmitted": false,
+      "securityEventCount": 1,
+      "scoreSource": "server_calculated",
+      "teacherFeedback": "Review the role of alveoli.",
+      "markedAt": 1792128206225,
+      "markedBy": "teacher-1"
+    }
+  },
+  "activitySecurityEvents": {
+    "4b94f0cd-c092-4569-9f61-f7fef7199af8": {
+      "eventId": "4b94f0cd-c092-4569-9f61-f7fef7199af8",
+      "activityId": "bf087ac9-1135-4e7a-9050-66c5422f6705",
+      "profileId": "student-1",
+      "eventType": "tab_hidden",
+      "occurredAt": 1792128206198
+    }
+  },
+  "lessonNotes": {},
+  "chatMessages": {},
+  "schoolResults": {},
+  "schoolReports": {}
+}

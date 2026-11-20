@@ -157,3 +157,39 @@ test("unlinked personal and cross-school profile data are not imported", () => {
   captureSchoolResult(raw, { submissionId: "bad", activityId: "a", profileId: "p", score: 90 });
   assert.deepEqual(raw.schoolResults, {});
 });
+
+test("teacher-entered external results stay in Classroom until deliberately submitted", async () => {
+  const externalClass = await store.createClassroom(teacher, "External results class", "teens");
+  await store.acceptClassInviteLink(student, externalClass.classCode, "teens");
+  const details = await store.getClassroomDetails(teacher, externalClass.classId, "teens");
+  const studentMembership = details.members.find((member) => member.profileId === student.id);
+  assert.ok(studentMembership);
+
+  const created = await store.createManualClassroomResults(teacher, {
+    classId: externalClass.classId,
+    type: "test",
+    title: "Paper-based Vocabulary Test",
+    subject: "English Language",
+    resultDate: Date.now() - 60_000,
+    totalPoints: 20,
+    note: "Paper scripts marked in class",
+    entries: [{ membershipId: studentMembership.membershipId, pointsAwarded: 18 }],
+  }, "teens");
+
+  assert.equal(created.createdCount, 1);
+  assert.equal(created.activity.externalResultEntry, true);
+  let persisted = JSON.parse(await readFile(process.env.CLASSROOM_STORE_PATH, "utf8"));
+  assert.equal(Object.values(persisted.schoolResults).filter((row) => row.classId === externalClass.classId).length, 0);
+  assert.equal((await store.listActivitiesForProfile(student, "teens")).some((entry) => entry.activityId === created.activity.activityId), false);
+  await assert.rejects(store.getActivityDetails(student, created.activity.activityId, "teens"), /not an activity to attempt/);
+  await assert.rejects(store.submitActivity(student, created.activity.activityId, { answers: [], timeTakenSeconds: 0 }, "teens"), /not an activity to attempt/);
+
+  const published = await store.publishActivityResultsToSchool(teacher, created.activity.activityId, "teens");
+  assert.equal(published.publishedCount, 1);
+  persisted = JSON.parse(await readFile(process.env.CLASSROOM_STORE_PATH, "utf8"));
+  const rows = Object.values(persisted.schoolResults).filter((row) => row.classId === externalClass.classId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].score, 90);
+  assert.equal(rows[0].submissionSource, "teacher_manual");
+  assert.equal(rows[0].manualEntryNote, "Paper scripts marked in class");
+});

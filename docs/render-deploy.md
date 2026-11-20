@@ -27,7 +27,10 @@ Make sure your OpenAI key is valid and active. For safety, if you pasted a key i
 
 ```text
 OPENAI_API_KEY=your_real_openai_key
-OPENAI_MODEL=gpt-4.1-mini
+OPENAI_MODEL=gpt-6-luna
+OPENAI_REASONING_EFFORT=low
+OPENAI_QUESTION_MODEL=gpt-6-luna
+OPENAI_QUESTION_REASONING_EFFORT=low
 OPENAI_IMAGE_MODEL=gpt-image-2
 OPENAI_VERIFIER_MODEL=gpt-5.6-terra
 OPENAI_VERIFIER_REASONING_EFFORT=medium
@@ -42,7 +45,7 @@ QUIKS_POSTGRES_REQUIRED=false
 QUIKS_POSTGRES_IMPORT_JSON=
 ```
 
-The verifier is intentionally stronger than the generator. A failed or uncertain verification is rejected and replaced in the app from the reviewed local question library.
+GPT-6 Luna is used for focused, high-volume generation with low reasoning effort. The verifier is intentionally stronger than the generator. A failed or uncertain verification is rejected and replaced in the app from the reviewed local question library.
 
 ## Persistent classroom records
 

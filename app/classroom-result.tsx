@@ -21,6 +21,13 @@ function formatDateTime(timestamp: number) {
   return new Date(timestamp).toLocaleString();
 }
 
+function formatMark(value?: number) {
+  const numericValue = Number(value ?? 0);
+  return Number.isInteger(numericValue)
+    ? String(numericValue)
+    : numericValue.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 function sortByScore(entries: ClassroomSubmissionSummary[]) {
   return [...entries].sort((left, right) => {
     const leftPending = left.gradingStatus === "awaiting_marking";
@@ -101,6 +108,10 @@ export default function ClassroomResultScreen() {
     () => (ownSubmission && ownSubmission.gradingStatus !== "awaiting_marking" ? orderedSubmissions.filter((entry) => entry.gradingStatus !== "awaiting_marking").findIndex((entry) => entry.profileId === ownSubmission.profileId) + 1 : null),
     [orderedSubmissions, ownSubmission]
   );
+  const objectiveQuestionCount = useMemo(
+    () => details?.questions.filter((question) => question.type !== "written").length ?? 0,
+    [details?.questions]
+  );
 
   if (premiumBlocked) {
     return (
@@ -163,14 +174,29 @@ export default function ClassroomResultScreen() {
           <View style={styles.highlightCard}>
             <Text style={styles.highlightLabel}>Your outcome</Text>
             <Text style={styles.highlightScore}>
-              {ownSubmission.status === "absent" ? "0%" : ownSubmission.gradingStatus === "awaiting_marking" ? `${ownSubmission.provisionalScore ?? ownSubmission.score}%*` : `${ownSubmission.score}%`}
+              {ownSubmission.status === "absent"
+                ? "0%"
+                : ownSubmission.gradingStatus === "awaiting_marking"
+                  ? objectiveQuestionCount > 0
+                    ? `${ownSubmission.provisionalScore ?? ownSubmission.score}%*`
+                    : "Pending"
+                  : `${ownSubmission.score}%`}
             </Text>
+            {ownSubmission.totalPoints != null && (ownSubmission.gradingStatus !== "awaiting_marking" || objectiveQuestionCount > 0) ? (
+              <Text style={styles.highlightMarks}>
+                {formatMark(ownSubmission.pointsAwarded)}/{formatMark(ownSubmission.totalPoints)} marks{ownSubmission.gradingStatus === "awaiting_marking" ? " so far" : ""}
+              </Text>
+            ) : null}
             <Text style={styles.highlightMeta}>
               {ownSubmission.status === "absent"
                 ? "You did not participate before the deadline."
                 : ownSubmission.gradingStatus === "awaiting_marking"
-                  ? "Your objective section has been marked. This is a provisional score; your final result will be available after your teacher marks the written answers."
-                : `${ownSubmission.correctAnswers}/${ownSubmission.totalQuestions} correct in ${ownSubmission.timeTakenSeconds}s`}
+                  ? objectiveQuestionCount > 0
+                    ? `Your objective section has been marked (${ownSubmission.correctAnswers}/${objectiveQuestionCount} correct). This is provisional until your teacher marks the written answers.`
+                    : `Your written answers are awaiting teacher marking. Completed in ${ownSubmission.timeTakenSeconds}s.`
+                  : objectiveQuestionCount > 0
+                    ? `${ownSubmission.correctAnswers}/${objectiveQuestionCount} objective answers correct in ${ownSubmission.timeTakenSeconds}s`
+                    : `Written activity completed in ${ownSubmission.timeTakenSeconds}s`}
             </Text>
             {isPublic && ownRank ? (
               <Text style={styles.highlightMeta}>Class rank: #{ownRank}</Text>
@@ -209,13 +235,20 @@ export default function ClassroomResultScreen() {
                           ? "Absent"
                           : submission.gradingStatus === "awaiting_marking"
                             ? "Awaiting written marking"
-                          : `${submission.correctAnswers}/${submission.totalQuestions} correct`}
+                            : objectiveQuestionCount > 0
+                              ? `${submission.correctAnswers}/${objectiveQuestionCount} objective answers correct`
+                              : "Written activity marked"}
                       </Text>
                     </View>
                     <View style={[styles.resultBadge, submission.status === "absent" ? styles.absentBadge : null]}>
                       <Text style={styles.resultBadgeValue}>
                         {submission.status === "absent" ? "0%" : submission.gradingStatus === "awaiting_marking" ? "Pending" : `${submission.score}%`}
                       </Text>
+                      {submission.totalPoints != null && (submission.gradingStatus !== "awaiting_marking" || objectiveQuestionCount > 0) ? (
+                        <Text style={styles.resultBadgeMarks}>
+                          {formatMark(submission.pointsAwarded)}/{formatMark(submission.totalPoints)} marks{submission.gradingStatus === "awaiting_marking" ? " so far" : ""}
+                        </Text>
+                      ) : null}
                       <Text style={styles.resultBadgeTime}>
                         {submission.status === "absent" ? "Absent" : `${submission.timeTakenSeconds}s`}
                       </Text>
@@ -299,6 +332,12 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     marginTop: 8,
   },
+  highlightMarks: {
+    color: palette.navy,
+    fontSize: 17,
+    fontWeight: "800",
+    marginTop: 2,
+  },
   highlightMeta: {
     color: palette.slate,
     marginTop: 6,
@@ -353,7 +392,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   resultBadge: {
-    minWidth: 78,
+    minWidth: 112,
     borderRadius: 16,
     backgroundColor: "#EAF7FD",
     paddingHorizontal: 12,
@@ -367,6 +406,13 @@ const styles = StyleSheet.create({
     color: palette.navy,
     fontSize: 18,
     fontWeight: "900",
+  },
+  resultBadgeMarks: {
+    color: palette.navy,
+    marginTop: 3,
+    fontSize: 12,
+    fontWeight: "800",
+    textAlign: "center",
   },
   resultBadgeTime: {
     color: palette.slate,

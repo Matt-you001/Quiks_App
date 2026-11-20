@@ -1047,6 +1047,11 @@ export async function updateSchoolRecord(principal, schoolId, patch) {
     if (!school) throw Object.assign(new Error("School not found."), { statusCode: 404 });
     const name = String(patch?.name ?? school.name).trim().slice(0, 120);
     if (!name) throw Object.assign(new Error("Enter a school name."), { statusCode: 400 });
+    const previousAdministratorEmail = String(school.administratorSetup?.email ?? "").trim().toLowerCase();
+    const administratorEmail = String(patch?.administratorEmail ?? previousAdministratorEmail).trim().toLowerCase().slice(0, 160);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(administratorEmail)) {
+      throw Object.assign(new Error("Enter a valid school administrator email address."), { statusCode: 400 });
+    }
     const nextLicence = {
       ...school.licence,
       startAt: patch?.licence?.startAt ?? school.licence.startAt,
@@ -1059,7 +1064,39 @@ export async function updateSchoolRecord(principal, schoolId, patch) {
     }
     school.name = name;
     school.licence = nextLicence;
-    recordAudit(store, principal, "school.record.updated", schoolId, { name, startAt: nextLicence.startAt, endAt: nextLicence.endAt });
+    if (administratorEmail !== previousAdministratorEmail) {
+      const previousInvitationCode = school.administratorSetup?.invitationCode;
+      if (previousInvitationCode) delete store.invitations[previousInvitationCode];
+      const previousAdministrator = Object.values(store.memberships).find((membership) =>
+        membership.schoolId === schoolId && membership.role === "school_admin" && membership.email === previousAdministratorEmail
+      );
+      const nextAdministrator = Object.values(store.memberships).find((membership) =>
+        membership.schoolId === schoolId && membership.email === administratorEmail
+      );
+      if (previousAdministrator && previousAdministrator.membershipId !== nextAdministrator?.membershipId) {
+        previousAdministrator.status = "suspended";
+      }
+      if (nextAdministrator) {
+        nextAdministrator.role = "school_admin";
+        nextAdministrator.status = "active";
+        school.administratorSetup = { ...school.administratorSetup, email: administratorEmail };
+        delete school.administratorSetup.invitationCode;
+      } else {
+        const invitationCode = generateCode(new Set(Object.keys(store.invitations)), 10);
+        const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
+        store.invitations[invitationCode] = {
+          invitationCode,
+          schoolId,
+          email: administratorEmail,
+          role: "school_admin",
+          createdAt: Date.now(),
+          expiresAt,
+          createdByPrincipalId: principal.principalId,
+        };
+        school.administratorSetup = { ...school.administratorSetup, email: administratorEmail, invitationCode };
+      }
+    }
+    recordAudit(store, principal, "school.record.updated", schoolId, { name, previousAdministratorEmail, administratorEmail, startAt: nextLicence.startAt, endAt: nextLicence.endAt });
     return buildSchoolSummary(store, school);
   });
 }
@@ -1267,11 +1304,7 @@ export async function getSchoolReportingContext(principal, schoolId) {
   const school = store.schools[schoolId];
   if (!school) throw Object.assign(new Error("School not found."), { statusCode: 404 });
   if (!isOwner(principal)) {
-    requireActiveSchoolLicence(store, schoolId);
     await requireAcademicPackage(schoolId, "academic.school");
-  }
-  if (!school.licence.features?.reports) {
-    throw Object.assign(new Error("An active school licence with Reports enabled is required."), { statusCode: 403 });
   }
   return { principal, school: cloneValue(school), memberships: cloneValue(membershipsForSchool(store, schoolId)) };
 }

@@ -18,13 +18,6 @@ export function getAcademicPackageAccess(profile: AcademicAccessProfile | null |
     return { allowed: true, reason: "active", title: "Access available", message: "Access is available." };
   }
   const name = packageName(code);
-  if (profile.schoolLicenceStatus === "expired") {
-    const ended = profile.schoolLicenceExpiresAt ? ` It ended on ${new Date(profile.schoolLicenceExpiresAt).toLocaleDateString()}.` : "";
-    return { allowed: false, reason: "school_licence_expired", title: "School licence expired", message: `Your school's main Quiks licence has expired.${ended} Ask the school administrator to renew it.` };
-  }
-  if (profile.schoolLicenceStatus === "suspended" || profile.schoolLicenceStatus === "draft") {
-    return { allowed: false, reason: "school_licence_inactive", title: "School licence inactive", message: profile.schoolLicenceStatus === "draft" ? "Your school's main Quiks licence has not started yet." : "Your school's main Quiks licence is suspended. Ask the school administrator or Quiks support for assistance." };
-  }
   const entitlement = profile.academicPackageEntitlements?.[code];
   if (entitlement?.status === "unavailable") {
     return { allowed: false, reason: "unavailable", title: "Entitlement temporarily unavailable", message: "Quiks could not verify your school's package entitlement right now. Check your connection and retry shortly. No school records have been removed." };
@@ -42,6 +35,16 @@ export function getAcademicPackageAccess(profile: AcademicAccessProfile | null |
   }
   if (entitlement?.status === "active" || profile.academicPackages?.includes(code)) {
     return { allowed: true, reason: "active", title: "Access available", message: "Access is available." };
+  }
+  // Package grants are now authoritative and independent of the legacy
+  // all-in-one school licence. Only use that older status when the backend has
+  // not supplied package entitlement data at all.
+  if (!entitlement && !Array.isArray(profile.academicPackages) && profile.schoolLicenceStatus === "expired") {
+    const ended = profile.schoolLicenceExpiresAt ? ` It ended on ${new Date(profile.schoolLicenceExpiresAt).toLocaleDateString()}.` : "";
+    return { allowed: false, reason: "school_licence_expired", title: "School licence expired", message: `Your school's main Quiks licence has expired.${ended} Ask the school administrator to renew it.` };
+  }
+  if (!entitlement && !Array.isArray(profile.academicPackages) && (profile.schoolLicenceStatus === "suspended" || profile.schoolLicenceStatus === "draft")) {
+    return { allowed: false, reason: "school_licence_inactive", title: "School licence inactive", message: profile.schoolLicenceStatus === "draft" ? "Your school's main Quiks licence has not started yet." : "Your school's main Quiks licence is suspended. Ask the school administrator or Quiks support for assistance." };
   }
   // Profiles created before package separation remain usable until verified
   // identity data is available. An explicit empty package list fails clearly.

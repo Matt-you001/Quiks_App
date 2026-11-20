@@ -23,9 +23,16 @@ test("mixed assessment protects answers, marks objectives on the server and fina
     subject: { id: "biology", name: "Biology" },
     assessmentFormat: "mixed",
     exitPolicy: "strict_submit",
+    referenceMaterials: [{
+      id: "mammal-reference",
+      title: "Mammalian respiration notes",
+      instructions: "Use this note to answer both questions.",
+      type: "text",
+      content: "Mammals breathe air into lungs, where oxygen and carbon dioxide are exchanged.",
+    }],
     questions: [
-      { id: "objective-1", type: "objective", prompt: "Which is a mammal?", options: ["Whale", "Shark"], answer: "Whale", explanation: "Whales breathe air.", points: 2 },
-      { id: "written-1", type: "written", prompt: "Explain mammalian respiration.", options: [], answer: "", markingGuide: "Mentions lungs and gas exchange.", points: 3, maxWords: 120 },
+      { id: "objective-1", type: "objective", prompt: "Which is a mammal?", options: ["Whale", "Shark"], answer: "Whale", explanation: "Whales breathe air.", points: 2, referenceMaterialId: "mammal-reference" },
+      { id: "written-1", type: "written", prompt: "Explain mammalian respiration.", options: [], answer: "", markingGuide: "Mentions lungs and gas exchange.", points: 3, maxWords: 120, referenceMaterialId: "mammal-reference" },
     ],
     questionCount: 2,
   }, "teens");
@@ -34,6 +41,8 @@ test("mixed assessment protects answers, marks objectives on the server and fina
   assert.equal(studentView.questions[0].answer, "");
   assert.equal(studentView.questions[0].explanation, "");
   assert.equal(studentView.questions[1].markingGuide, undefined);
+  assert.equal(studentView.referenceMaterials.length, 1);
+  assert.deepEqual(studentView.referenceMaterials[0].linkedQuestionIds, ["objective-1", "written-1"]);
 
   await store.recordActivitySecurityEvent(student, activity.activityId, { eventType: "tab_hidden", occurredAt: Date.now() }, "teens");
   const submitted = await store.submitActivity(student, activity.activityId, {

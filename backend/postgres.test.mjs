@@ -27,6 +27,7 @@ test("administration schema is versioned and tenant scoped", () => {
   assert.match(sql, /quiks_school_admin_settings/);
   assert.match(sql, /transport_pricing_mode/);
   assert.match(sql, /uniform_route_price_minor/);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS metadata jsonb/);
 });
 
 test("audit records are protected from updates and deletions", () => {

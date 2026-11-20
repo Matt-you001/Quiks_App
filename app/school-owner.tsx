@@ -39,6 +39,7 @@ export default function SchoolOwnerScreen() {
   const [busy, setBusy] = useState(false);
   const [editingSchool, setEditingSchool] = useState<SchoolSummary | null>(null);
   const [editName, setEditName] = useState("");
+  const [editAdministratorEmail, setEditAdministratorEmail] = useState("");
   const [editStartDate, setEditStartDate] = useState("");
   const [editEndDate, setEditEndDate] = useState("");
   const [deletingSchool, setDeletingSchool] = useState<SchoolSummary | null>(null);
@@ -53,16 +54,17 @@ export default function SchoolOwnerScreen() {
   }
 
   function openEditor(school: SchoolSummary) {
-    setEditingSchool(school); setEditName(school.name); setEditStartDate(dateValue(school.licence.startAt)); setEditEndDate(dateValue(school.licence.endAt)); setError("");
+    setEditingSchool(school); setEditName(school.name); setEditAdministratorEmail(school.administratorSetup?.email ?? ""); setEditStartDate(dateValue(school.licence.startAt)); setEditEndDate(dateValue(school.licence.endAt)); setError("");
   }
 
   async function saveSchoolEdit() {
     if (!editingSchool || busy) return;
     const nextStartAt = new Date(`${editStartDate}T00:00:00`).getTime();
     const nextEndAt = new Date(`${editEndDate}T23:59:59`).getTime();
-    if (!editName.trim() || !Number.isFinite(nextStartAt) || !Number.isFinite(nextEndAt) || nextEndAt <= nextStartAt) { setError("Enter a school name and valid licence dates."); return; }
+    const nextAdministratorEmail = editAdministratorEmail.trim().toLowerCase();
+    if (!editName.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextAdministratorEmail) || !Number.isFinite(nextStartAt) || !Number.isFinite(nextEndAt) || nextEndAt <= nextStartAt) { setError("Enter a school name, a valid administrator email address, and valid licence dates."); return; }
     setBusy(true);
-    try { await updateSchoolRecord({ schoolId: editingSchool.schoolId, patch: { name: editName.trim(), licence: { startAt: nextStartAt, endAt: nextEndAt } } }); setEditingSchool(null); await load(); }
+    try { await updateSchoolRecord({ schoolId: editingSchool.schoolId, patch: { name: editName.trim(), administratorEmail: nextAdministratorEmail, licence: { startAt: nextStartAt, endAt: nextEndAt } } }); setEditingSchool(null); await load(); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "Unable to update the school."); }
     finally { setBusy(false); }
   }
@@ -304,7 +306,7 @@ export default function SchoolOwnerScreen() {
                 <Text style={styles.secondaryButtonText}>View enrolment records</Text>
               </Pressable>
               <SchoolAdministrationLicenceEditor schoolId={school.schoolId}/>
-              <SchoolAcademicPackageEditor school={school}/>
+              <SchoolAcademicPackageEditor school={school} onSaved={load}/>
               <View style={styles.row}><Pressable style={[styles.secondaryButton, styles.flex]} onPress={() => openEditor(school)}><Text style={styles.secondaryButtonText}>Edit / renew</Text></Pressable><Pressable style={[styles.deleteButton, styles.flex]} onPress={() => { setDeletingSchool(school); setDeleteConfirmation(""); setError(""); }}><Text style={styles.deleteButtonText}>Delete school</Text></Pressable></View>
               </View> : null}
             </View>
@@ -342,7 +344,7 @@ export default function SchoolOwnerScreen() {
           })}
         </View>
       </View> : null}
-      <Modal visible={Boolean(editingSchool)} transparent animationType="fade" onRequestClose={() => setEditingSchool(null)}><View style={styles.modalOverlay}><ScrollView contentContainerStyle={styles.modalScroll}><View style={styles.modalCard}><Text style={styles.heading}>Edit or renew school</Text><Text style={styles.copy}>Changing the expiry date is the manual renewal workflow. Online Paddle renewals continue to update from verified payments.</Text><TextInput value={editName} onChangeText={setEditName} placeholder="School name" style={styles.input}/><CalendarDateField label="Licence starts" value={editStartDate} onChange={setEditStartDate}/><CalendarDateField label="Licence expires" value={editEndDate} onChange={setEditEndDate} minimumDate={editStartDate}/>{error ? <Text style={styles.formError}>{error}</Text> : null}<Pressable disabled={busy} style={styles.button} onPress={() => void saveSchoolEdit()}><Text style={styles.buttonText}>Save changes</Text></Pressable><Pressable style={styles.secondaryButton} onPress={() => { setEditingSchool(null); setError(""); }}><Text style={styles.secondaryButtonText}>Cancel</Text></Pressable></View></ScrollView></View></Modal>
+      <Modal visible={Boolean(editingSchool)} transparent animationType="fade" onRequestClose={() => setEditingSchool(null)}><View style={styles.modalOverlay}><ScrollView contentContainerStyle={styles.modalScroll}><View style={styles.modalCard}><Text style={styles.heading}>Edit or renew school</Text><Text style={styles.copy}>Changing the expiry date is the manual renewal workflow. Online Paddle renewals continue to update from verified payments.</Text><TextInput value={editName} onChangeText={setEditName} placeholder="School name" style={styles.input}/><Text style={styles.fieldLabel}>School administrator email</Text><TextInput accessibilityLabel="School administrator email" value={editAdministratorEmail} onChangeText={setEditAdministratorEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" placeholder="administrator@school.com" style={styles.input}/><Text style={styles.copy}>Changing this address transfers the designated administrator position. If the new address is not already enrolled, Quiks creates a fresh administrator invitation.</Text><CalendarDateField label="Licence starts" value={editStartDate} onChange={setEditStartDate}/><CalendarDateField label="Licence expires" value={editEndDate} onChange={setEditEndDate} minimumDate={editStartDate}/>{error ? <Text style={styles.formError}>{error}</Text> : null}<Pressable disabled={busy} style={styles.button} onPress={() => void saveSchoolEdit()}><Text style={styles.buttonText}>Save changes</Text></Pressable><Pressable style={styles.secondaryButton} onPress={() => { setEditingSchool(null); setError(""); }}><Text style={styles.secondaryButtonText}>Cancel</Text></Pressable></View></ScrollView></View></Modal>
       <Modal visible={Boolean(deletingSchool)} transparent animationType="fade" onRequestClose={() => setDeletingSchool(null)}><View style={styles.modalOverlay}><View style={styles.modalCard}><Text style={styles.heading}>Delete school from active use?</Text><Text style={styles.copy}>This immediately revokes school access and hides the school. Records are preserved for recovery and audit. Type <Text style={styles.schoolName}>{deletingSchool?.name}</Text> exactly to confirm.</Text><TextInput value={deleteConfirmation} onChangeText={setDeleteConfirmation} placeholder="School name" style={styles.input}/>{error ? <Text style={styles.formError}>{error}</Text> : null}<Pressable disabled={busy || deleteConfirmation !== deletingSchool?.name} style={[styles.deleteButton, (busy || deleteConfirmation !== deletingSchool?.name) && styles.disabled]} onPress={() => void confirmArchive()}><Text style={styles.deleteButtonText}>Confirm delete</Text></Pressable><Pressable style={styles.secondaryButton} onPress={() => { setDeletingSchool(null); setDeleteConfirmation(""); setError(""); }}><Text style={styles.secondaryButtonText}>Cancel</Text></Pressable></View></View></Modal>
     </AppBackground>
   );

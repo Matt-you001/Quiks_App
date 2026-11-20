@@ -1,0 +1,167 @@
+{
+  "schools": {
+    "school-1": {
+      "id": "school-1",
+      "schoolCode": "SCHOOL1",
+      "name": "Renewed School",
+      "enrolmentOpen": true,
+      "enrolmentMode": "shared_code",
+      "profileFields": [],
+      "createdAt": 1792183495124,
+      "licence": {
+        "plan": "term",
+        "status": "active",
+        "startAt": 1792183496124,
+        "endAt": 1794775496124,
+        "studentSeatLimit": 10,
+        "teacherSeatLimit": 2,
+        "allowedVariants": [
+          "children"
+        ],
+        "gracePeriodDays": 0,
+        "features": {
+          "ai": true,
+          "classroom": true,
+          "cbt": true,
+          "lessonNotes": true,
+          "reports": true,
+          "integrations": false
+        }
+      }
+    }
+  },
+  "individualLicences": {
+    "f7ed1e19-af16-424d-823d-50d8b1b34a1b": {
+      "licenceId": "f7ed1e19-af16-424d-823d-50d8b1b34a1b",
+      "email": "licensed@example.com",
+      "createdAt": 1792183496415,
+      "createdByPrincipalId": "test:owner",
+      "startAt": 1792183496124,
+      "endAt": 1792269896124,
+      "status": "active"
+    }
+  },
+  "accountRegistrations": {
+    "test:individual": {
+      "principalId": "test:individual",
+      "uid": "individual",
+      "projectId": "test",
+      "email": "person@example.com",
+      "emailVerified": true,
+      "name": "Person",
+      "appVariants": [
+        "children",
+        "teens"
+      ],
+      "registeredAt": 1792183496365,
+      "lastSeenAt": 1792183496375
+    },
+    "test:admin": {
+      "principalId": "test:admin",
+      "uid": "admin",
+      "projectId": "",
+      "email": "admin@example.com",
+      "emailVerified": true,
+      "name": "",
+      "appVariants": [
+        "children"
+      ],
+      "registeredAt": 1792183496386,
+      "lastSeenAt": 1792183496386
+    },
+    "test:owner": {
+      "principalId": "test:owner",
+      "uid": "owner",
+      "projectId": "",
+      "email": "owner@example.com",
+      "emailVerified": true,
+      "name": "",
+      "appVariants": [
+        "children"
+      ],
+      "registeredAt": 1792183496395,
+      "lastSeenAt": 1792183496395
+    },
+    "test:licensed": {
+      "principalId": "test:licensed",
+      "uid": "licensed",
+      "projectId": "test",
+      "email": "licensed@example.com",
+      "emailVerified": true,
+      "name": "Licensed",
+      "appVariants": [
+        "uni"
+      ],
+      "registeredAt": 1792183496405,
+      "lastSeenAt": 1792183496405
+    }
+  },
+  "memberships": {
+    "admin": {
+      "membershipId": "admin",
+      "schoolId": "school-1",
+      "principalId": "test:admin",
+      "email": "admin@example.com",
+      "displayName": "Admin",
+      "role": "school_admin",
+      "status": "active",
+      "profileData": {},
+      "createdAt": 1792183496124
+    }
+  },
+  "invitations": {},
+  "auditEvents": {
+    "96066680-d936-4f2d-a461-1a8a5d28975d": {
+      "eventId": "96066680-d936-4f2d-a461-1a8a5d28975d",
+      "principalId": "test:owner",
+      "email": "owner@example.com",
+      "action": "school.record.updated",
+      "schoolId": "school-1",
+      "details": {
+        "name": "Renewed School",
+        "startAt": 1792183496124,
+        "endAt": 1794775496124
+      },
+      "createdAt": 1792183496308
+    },
+    "3992762a-6107-440e-9eb6-94b6eb863b7a": {
+      "eventId": "3992762a-6107-440e-9eb6-94b6eb863b7a",
+      "principalId": "test:owner",
+      "email": "owner@example.com",
+      "action": "school.archived",
+      "schoolId": "school-1",
+      "details": {
+        "name": "Renewed School"
+      },
+      "createdAt": 1792183496339
+    },
+    "12f5cc62-28b1-4700-826d-7caeb549da39": {
+      "eventId": "12f5cc62-28b1-4700-826d-7caeb549da39",
+      "principalId": "test:owner",
+      "email": "owner@example.com",
+      "action": "school.restored",
+      "schoolId": "school-1",
+      "details": {
+        "name": "Renewed School"
+      },
+      "createdAt": 1792183496353
+    },
+    "2c0fa3e2-3e10-4e26-a70f-7466887fafa4": {
+      "eventId": "2c0fa3e2-3e10-4e26-a70f-7466887fafa4",
+      "principalId": "test:owner",
+      "email": "owner@example.com",
+      "action": "individual_licence.created",
+      "schoolId": null,
+      "details": {
+        "licenceId": "f7ed1e19-af16-424d-823d-50d8b1b34a1b",
+        "email": "licensed@example.com",
+        "startAt": 1792183496124,
+        "endAt": 1792269896124
+      },
+      "createdAt": 1792183496415
+    }
+  },
+  "pendingSchoolPurchases": {},
+  "schoolBillingPurchases": {},
+  "schoolBillingWebhookEvents": {}
+}

@@ -65,6 +65,38 @@ test("school and variant boundaries; student cannot generate or edit teacher con
   await assert.rejects(call("classes/details", { appVariant: "uni", profile: uniTeacher, classId: classroom.classId }), /outside your school/);
 });
 
+test("multiple lesson-note sources are authorized only when every note belongs to the same class", async () => {
+  const baseNote = {
+    teacherProfile: teacher,
+    classId: classroom.classId,
+    subject: "Biology",
+    content: "Verified lesson-note content.",
+    illustrations: [],
+    refinementLevel: "none",
+    status: "published",
+    studentAccess: "read_only",
+  };
+  const first = await store.createLessonNote({ ...baseNote, title: "Cells", topic: "Cells" }, "teens");
+  const second = await store.createLessonNote({ ...baseNote, title: "Tissues", topic: "Tissues" }, "teens");
+  const authorized = await call("lesson-notes/activity/candidates", {
+    teacherProfile: teacher,
+    noteId: first.noteId,
+    noteIds: [first.noteId, second.noteId],
+  });
+  assert.deepEqual(authorized.noteIds, [first.noteId, second.noteId]);
+
+  const otherClassroom = await store.createClassroom(teacher, "Year 9", "teens");
+  const other = await store.createLessonNote({ ...baseNote, classId: otherClassroom.classId, title: "Genetics", topic: "Genetics" }, "teens");
+  await assert.rejects(
+    call("lesson-notes/activity/candidates", {
+      teacherProfile: teacher,
+      noteId: first.noteId,
+      noteIds: [first.noteId, other.noteId],
+    }),
+    /same class/
+  );
+});
+
 test("CBT uses same school membership and checks CBT feature on read and submit", async () => {
   const activity = await store.createClassroomActivity({ teacherProfile: teacher, classId: classroom.classId,
     type: "test", assessmentMode: "cbt", title: "Test", subject: { id: "math", name: "Math" },

@@ -12,8 +12,17 @@ export function newClassCode(store) {
 function recordAudit(c, action, principalId) {
   (c.schoolAudit ??= []).push({ action, principalId, at: Date.now() });
 }
+function normalizeSubject(value) {
+  if (!value) return { subjectId: null, subjectName: null };
+  const subjectName = String(value.name ?? "").trim();
+  const subjectId = String(value.id ?? "custom").trim().toLowerCase();
+  if (!subjectName || subjectName.length > 100) fail("Enter a subject name of 1–100 characters.", 400);
+  if (!/^[a-z0-9][a-z0-9-]{0,99}$/.test(subjectId)) fail("Choose a valid subject.", 400);
+  return { subjectId, subjectName };
+}
 function summary(store, c) {
   return { classId: c.id, className: c.className, appVariant: c.appVariant, classCode: c.classCode,
+    subjectId: c.subjectId ?? null, subjectName: c.subjectName ?? null,
     teacherAccessCode: c.teacherAccessCode ?? null, teacherName: c.teacherName,
     codePolicy: c.codePolicy ?? "shared", awaitingTeacher: !c.teacherProfileId,
     studentCount: Object.values(store.memberships).filter(m => m.classId === c.id && m.role === "student" && m.status === "active").length,
@@ -34,8 +43,10 @@ export function schoolClassroomOperation(store, action, scope, payload) {
     if (!["shared", "teacher_generated"].includes(payload.codePolicy)) fail("Choose a class code policy.", 400);
     const teacher = scope.memberships.find(m => m.membershipId === payload.teacherMembershipId && m.schoolId === schoolId && m.role === "teacher" && m.status === "active");
     if (!teacher) fail("Select an active teacher enrolled in this school.", 400);
+    const subject = normalizeSubject(payload.subject);
     const code = newClassCode(store);
     const c = { id: randomUUID(), className: name, schoolId, appVariant: variant,
+      ...subject,
       assignedTeacherMembershipId: teacher.membershipId, teacherProfileId: null, teacherName: teacher.displayName,
       teacherAccessCode: code, classCode: payload.codePolicy === "shared" ? code : null,
       codePolicy: payload.codePolicy, createdAt: Date.now(), schoolRegisteredAt: Date.now() };
@@ -58,9 +69,23 @@ export function schoolClassroomOperation(store, action, scope, payload) {
     const activities = Object.values(store.activities).filter(a => a.classId === c.id);
     return { classroom: summary(store, c), members: Object.values(store.memberships).filter(m => m.classId === c.id),
       activities: activities.map(({ accessCode, ...a }) => a),
-      results: Object.values(store.schoolResults ?? {}).filter(r => r.classId === c.id && Number.isFinite(Number(r.teacherSubmittedAt))),
+      results: Object.values(store.schoolResults ?? {}).filter(r => r.classId === c.id && Number.isFinite(Number(r.schoolRecordedAt ?? r.teacherSubmittedAt))),
       notes: Object.values(store.lessonNotes).filter(n => n.classId === c.id).map(({ attachmentDataBase64, ...n }) => n),
       messages: Object.values(store.chatMessages).filter(m => m.classId === c.id), audit: c.schoolAudit ?? [] };
+  }
+  if (action === "review-activity") {
+    const activity = store.activities[payload.activityId];
+    if (!activity || activity.classId !== c.id) fail("Activity not found in this class.", 404);
+    if (!activity.administratorReviewRequired) fail("This activity was not submitted for administrator review.", 400);
+    if (!['approve', 'approve_and_publish', 'request_changes'].includes(payload.decision)) fail("Choose approve, approve and publish, or request changes.", 400);
+    const comment = String(payload.comment ?? "").trim().slice(0, 2000);
+    if (payload.decision === "request_changes" && !comment) fail("Explain the changes the teacher should make.", 400);
+    activity.reviewStatus = payload.decision === "approve" ? "approved" : payload.decision === "approve_and_publish" ? "published" : "changes_requested";
+    activity.reviewComment = comment || undefined;
+    activity.reviewedAt = Date.now();
+    activity.reviewerName = scope.principal.email ?? "School administrator";
+    recordAudit(c, payload.decision === "approve" ? "activity_review_approved" : payload.decision === "approve_and_publish" ? "activity_review_approved_and_published" : "activity_changes_requested", scope.principal.principalId);
+    return { activity: { ...activity, accessCode: undefined } };
   }
   fail("Classroom action not found.", 404);
 }

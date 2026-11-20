@@ -29,19 +29,23 @@ import {
   createCompetitionChallenge,
   createGroupCompetition,
   decideCompetitionChallengeAsCreator,
+  enterCompetitionChampionship,
   getGroupCompetitionStatus,
   getCompetitionStatus,
   getCompetitionChallengeStatus,
   getCompetitionLeaderboard,
   listCompetitionChallenges,
   joinGroupCompetition,
+  joinCompetitionChampionship,
 } from "../services/ai";
 import type {
   CompetitionChallengeNotificationDiagnostics,
   CompetitionChallengeStatus,
   CompetitionChallengeSummary,
   CompetitionTopPerformer,
+  ChampionshipEliminationMode,
   Difficulty,
+  GroupCompetitionFormat,
   GroupCompetitionSummary,
   QuestionFocusMode,
   SessionResult,
@@ -51,7 +55,7 @@ import type {
 
 type CompetitionScreenMode = "create" | "accept" | "waiting" | "group-lobby";
 type WaitingRole = "creator" | "accepter";
-type ChallengeKind = "head_to_head" | "group";
+type ChallengeKind = "head_to_head" | "championship" | "group";
 
 function formatLocalStartTime(date = new Date(Date.now() + 10 * 60 * 1000)) {
   const pad = (value: number) => String(value).padStart(2, "0");
@@ -67,6 +71,13 @@ function getGroupInvitationLink(code: string) {
   return `https://${appVariant.id}.quiks.site/competition?groupCode=${encodeURIComponent(code)}`;
 }
 
+function formatCountdown(target: number, now: number) {
+  const seconds = Math.max(0, Math.ceil((target - now) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`;
+}
+
 export default function CompetitionScreen() {
   const params = useLocalSearchParams<{ subjectId?: string; grade?: string; challengeId?: string; groupCode?: string }>();
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -76,7 +87,11 @@ export default function CompetitionScreen() {
   const [challengeKind, setChallengeKind] = useState<ChallengeKind>("head_to_head");
   const [isCreatingChallenge, setIsCreatingChallenge] = useState(false);
   const [isJoiningGroup, setIsJoiningGroup] = useState(false);
+  const [championshipActionId, setChampionshipActionId] = useState<string | null>(null);
+  const [clockNow, setClockNow] = useState(Date.now());
   const [groupStartTime, setGroupStartTime] = useState(formatLocalStartTime);
+  const [groupFormat, setGroupFormat] = useState<GroupCompetitionFormat>("one_off");
+  const [championshipEliminationMode, setChampionshipEliminationMode] = useState<ChampionshipEliminationMode>("single");
   const [groupJoinCode, setGroupJoinCode] = useState(typeof params.groupCode === "string" ? params.groupCode.toUpperCase() : "");
   const [activeGroup, setActiveGroup] = useState<GroupCompetitionSummary | null>(null);
   const [acceptingChallengeId, setAcceptingChallengeId] = useState<string | null>(null);
@@ -102,6 +117,11 @@ export default function CompetitionScreen() {
   const subject = getSubjectById(selectedSubjectId ?? undefined, language) ?? null;
   const setupSubject = subject ?? localizedSubjects[0] ?? null;
   const canJoinMoreCompetitions = canJoinCompetitionToday(subscriptionTier, results);
+
+  useEffect(() => {
+    const interval = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -151,6 +171,18 @@ export default function CompetitionScreen() {
           response.status === "cancelled"
         ) {
           await clearPendingCompetitionChallenge();
+          return;
+        }
+
+        if (response.challenge?.format === "championship") {
+          setActiveChallenge(response.challenge);
+          if (response.groupCompetition) {
+            setActiveGroup(response.groupCompetition);
+            setScreenMode("group-lobby");
+            if (response.competition) openStartedGroupCompetition(response.competition);
+          } else {
+            setScreenMode("accept");
+          }
           return;
         }
 
@@ -398,6 +430,13 @@ export default function CompetitionScreen() {
       return;
     }
 
+    const isPublicChampionship = challengeKind === "championship";
+    const startAt = isPublicChampionship ? parseLocalStartTime(groupStartTime) : null;
+    if (isPublicChampionship && (!startAt || startAt < Date.now() + 90_000)) {
+      Alert.alert("Championship start time", "Schedule a public Championship at least 90 seconds from now.");
+      return;
+    }
+
     setIsCreatingChallenge(true);
     try {
       await syncRemotePushRegistration();
@@ -411,7 +450,16 @@ export default function CompetitionScreen() {
         topicLabel: selectedTopic?.label,
         profile,
         durationSeconds: calculateQuizTime(selectedLevel),
+        format: isPublicChampionship ? "championship" : "head_to_head",
+        startAt: startAt ?? undefined,
+        eliminationMode: isPublicChampionship ? championshipEliminationMode : undefined,
       });
+      if (isPublicChampionship) {
+        setChallenges((current) => [response.challenge, ...current.filter((item) => item.challengeId !== response.challenge.challengeId)]);
+        setScreenMode("accept");
+        Alert.alert("Championship created", "It is now visible on the competition dashboard. Competitors can select Join Championship to register interest.");
+        return;
+      }
       notifiedAcceptedRef.current = false;
       setActiveChallenge(response.challenge);
       setWaitingRole("creator");
@@ -464,6 +512,8 @@ export default function CompetitionScreen() {
         profile,
         durationSeconds: calculateQuizTime(selectedLevel),
         startAt,
+        format: groupFormat,
+        eliminationMode: groupFormat === "championship" ? championshipEliminationMode : undefined,
       });
       setActiveGroup(response.groupCompetition);
       setGroupJoinCode(response.groupCompetition.code);
@@ -475,6 +525,23 @@ export default function CompetitionScreen() {
       setIsCreatingChallenge(false);
     }
   };
+
+  useEffect(() => {
+    if (!profile || typeof params.groupCode !== "string" || !params.groupCode.trim()) return;
+    let cancelled = false;
+    void getGroupCompetitionStatus({ code: params.groupCode.trim().toUpperCase(), playerId: profile.id })
+      .then((response) => {
+        if (cancelled) return;
+        setActiveGroup(response.groupCompetition);
+        setGroupJoinCode(response.groupCompetition.code);
+        setScreenMode("group-lobby");
+        if (response.status === "started" && response.competition) openStartedGroupCompetition(response.competition);
+      })
+      .catch(() => {
+        // Keep the join form available when the code is invalid or the learner is not a participant.
+      });
+    return () => { cancelled = true; };
+  }, [params.groupCode, profile]);
 
   const joinScheduledGroupCompetition = async () => {
     if (!profile || !groupJoinCode.trim()) {
@@ -510,8 +577,8 @@ export default function CompetitionScreen() {
       params: {
         subjectId: activeGroup.subjectId,
         grade: activeGroup.grade,
-        level: String(activeGroup.level),
-        difficulty: activeGroup.difficulty,
+        level: String(competition.level ?? activeGroup.level),
+        difficulty: competition.difficulty ?? activeGroup.difficulty,
         focusMode: activeGroup.focusMode,
         topicId: activeGroup.topicId,
         competitionId: competition.competitionId,
@@ -579,6 +646,49 @@ export default function CompetitionScreen() {
       Alert.alert("Challenge accepted", `Waiting for ${challenge.creatorName} to confirm and start the competition.`);
     } finally {
       setAcceptingChallengeId(null);
+    }
+  };
+
+  const joinPublicChampionship = async (challenge: CompetitionChallengeSummary) => {
+    if (!profile) return;
+    if (!canJoinMoreCompetitions) {
+      Alert.alert(t(language, "competitionArena"), t(language, "freeCompetitionLimitReached"));
+      return;
+    }
+    setChampionshipActionId(challenge.challengeId);
+    try {
+      await syncRemotePushRegistration();
+      const response = await joinCompetitionChampionship({
+        challengeId: challenge.challengeId,
+        playerId: profile.id,
+        profile,
+      });
+      setChallenges((current) => current.map((item) => item.challengeId === challenge.challengeId ? response.challenge : item));
+      Alert.alert("Championship joined", "You will be notified one minute before it starts. Return and select Enter to join the live lobby.");
+    } catch (error) {
+      Alert.alert("Join Championship", error instanceof Error ? error.message : "The Championship could not be joined.");
+    } finally {
+      setChampionshipActionId(null);
+    }
+  };
+
+  const enterPublicChampionship = async (challenge: CompetitionChallengeSummary) => {
+    if (!profile) return;
+    setChampionshipActionId(challenge.challengeId);
+    try {
+      const response = await enterCompetitionChampionship({
+        challengeId: challenge.challengeId,
+        playerId: profile.id,
+        profile,
+      });
+      setActiveChallenge(response.challenge);
+      setActiveGroup(response.groupCompetition);
+      setScreenMode("group-lobby");
+      if (response.status === "started" && response.competition) openStartedGroupCompetition(response.competition);
+    } catch (error) {
+      Alert.alert("Enter Championship", error instanceof Error ? error.message : "The Championship lobby could not be opened.");
+    } finally {
+      setChampionshipActionId(null);
     }
   };
 
@@ -728,10 +838,16 @@ export default function CompetitionScreen() {
       <AppBackground>
         <BackIconButton fallbackHref="/competition" />
         <View style={styles.heroCard}>
-          <Text style={styles.eyebrow}>{t(language, "groupCompetitionLobby")}</Text>
+          <Text style={styles.eyebrow}>{activeGroup.publicAccess ? "Championship Lobby" : t(language, "groupCompetitionLobby")}</Text>
           <Text style={styles.title}>{getSubjectDisplayName(activeGroup.subjectId, activeGroup.subjectName, language)}</Text>
-          <Text style={styles.heroText}>{t(language, "groupCompetitionCode")}: {activeGroup.code}</Text>
+          {!activeGroup.publicAccess ? <Text style={styles.heroText}>{t(language, "groupCompetitionCode")}: {activeGroup.code}</Text> : null}
+          <Text style={styles.heroText}>
+            {activeGroup.format === "championship" ? `Championship · Round ${activeGroup.currentRound}` : "One-off competition"}
+          </Text>
           <Text style={styles.heroText}>{t(language, "groupCompetitionStartTime")}: {startLabel}</Text>
+          {activeGroup.status === "scheduled" ? (
+            <Text style={styles.heroText}>Starts in {formatCountdown(activeGroup.startAt, clockNow)}</Text>
+          ) : null}
         </View>
 
         <View style={styles.card}>
@@ -739,22 +855,42 @@ export default function CompetitionScreen() {
           <View style={styles.participantList}>
             {activeGroup.participants.map((participant) => (
               <View key={participant.playerId} style={styles.participantRow}>
-                <MaterialCommunityIcons name={participant.creator ? "crown" : "account"} size={22} color={palette.navy} />
-                <Text style={styles.participantName}>{participant.playerName}</Text>
+                <MaterialCommunityIcons
+                  name={participant.playerId === activeGroup.winnerId ? "trophy" : participant.creator ? "crown" : "account"}
+                  size={22}
+                  color={participant.playerId === activeGroup.winnerId ? "#D99A00" : palette.navy}
+                />
+                <Text style={styles.participantName}>
+                  {participant.playerName}{participant.eliminated ? ` · Eliminated in Round ${participant.eliminatedRound}` : ""}
+                </Text>
                 {participant.creator ? <Text style={styles.creatorLabel}>Creator</Text> : null}
               </View>
             ))}
           </View>
           {isCancelled ? (
-            <Text style={styles.warningText}>{t(language, "groupCompetitionCancelled")}</Text>
-          ) : activeGroup.participantCount < 2 ? (
-            <Text style={styles.warningText}>{t(language, "groupCompetitionNeedsParticipants")}</Text>
+            <Text style={styles.warningText}>
+              {activeGroup.format === "championship"
+                ? "This Championship was cancelled because fewer than three competitors joined before the start time."
+                : t(language, "groupCompetitionCancelled")}
+            </Text>
+          ) : activeGroup.status === "completed" ? (
+            <Text style={styles.text}>🏆 Champion: {activeGroup.winnerName ?? "Pending"}</Text>
+          ) : activeGroup.status === "between_rounds" ? (
+            <Text style={styles.text}>
+              Round {activeGroup.currentRound} begins {activeGroup.nextRoundStartAt ? new Date(activeGroup.nextRoundStartAt).toLocaleString() : "shortly"}. Remaining competitors: {activeGroup.activeParticipantCount}.
+            </Text>
+          ) : activeGroup.participantCount < activeGroup.minimumParticipants ? (
+            <Text style={styles.warningText}>
+              {activeGroup.format === "championship"
+                ? "At least three competitors must join before a Championship can start."
+                : t(language, "groupCompetitionNeedsParticipants")}
+            </Text>
           ) : (
             <Text style={styles.text}>The competition will open automatically at the scheduled start time.</Text>
           )}
         </View>
 
-        {!isCancelled ? (
+        {!isCancelled && !activeGroup.publicAccess ? (
           <View style={styles.actionColumn}>
             <PrimaryButton
               label={t(language, "shareGroupInvitation")}
@@ -924,20 +1060,46 @@ export default function CompetitionScreen() {
             <View style={styles.challengeList}>
               {challenges.map((challenge) => (
                 <View key={challenge.challengeId} style={styles.challengeCard}>
-                  <Text style={styles.challengeTitle}>{challenge.creatorName}</Text>
+                  <Text style={styles.challengeTitle}>
+                    {challenge.format === "championship" ? "🏆 Championship Competition" : challenge.creatorName}
+                  </Text>
+                  {challenge.format === "championship" ? (
+                    <Text style={styles.challengeMeta}>Created by {challenge.creatorName}</Text>
+                  ) : null}
                   <Text style={styles.challengeMeta}>
                     {getSubjectDisplayName(challenge.subjectId, challenge.subjectName, language)} | {challenge.grade} | {t(language, "levelLabel")} {challenge.level}
                   </Text>
                   <Text style={styles.challengeMeta}>
                     {getDifficultyLabel(language, challenge.difficulty)} | {challenge.topicLabel ?? t(language, "generalMixedPractice")}
                   </Text>
-                  <PrimaryButton
-                    label={t(language, "acceptChallenge")}
-                    variant="secondary"
-                    onPress={() => acceptChallenge(challenge)}
-                    loading={acceptingChallengeId === challenge.challengeId}
-                    disabled={!canJoinMoreCompetitions}
-                  />
+                  {challenge.format === "championship" ? (
+                    <>
+                      <Text style={styles.challengeMeta}>
+                        Starts {challenge.startAt ? new Date(challenge.startAt).toLocaleString() : "soon"} · {challenge.interestedCount ?? 0} interested · {challenge.entrantCount ?? 0} in lobby
+                      </Text>
+                      {challenge.userInterested && !challenge.userEntered && challenge.entryState === "waiting" && challenge.entryOpensAt ? (
+                        <Text style={styles.challengeMeta}>Joined · Enter opens in {formatCountdown(challenge.entryOpensAt, clockNow)}</Text>
+                      ) : null}
+                      {challenge.userInterested && !challenge.userEntered && challenge.entryState === "closed" ? (
+                        <Text style={styles.warningText}>Lobby entry is closed.</Text>
+                      ) : null}
+                      <PrimaryButton
+                        label={challenge.userEntered ? "Open Championship Lobby" : challenge.entryState === "closed" ? "Entry Closed" : challenge.userInterested && challenge.entryState === "open" ? "Enter" : challenge.userInterested ? "Championship Joined" : "Join Championship"}
+                        variant="secondary"
+                        onPress={() => challenge.userInterested ? enterPublicChampionship(challenge) : joinPublicChampionship(challenge)}
+                        loading={championshipActionId === challenge.challengeId}
+                        disabled={!canJoinMoreCompetitions || (!challenge.userEntered && (challenge.entryState === "closed" || (Boolean(challenge.userInterested) && challenge.entryState !== "open")))}
+                      />
+                    </>
+                  ) : (
+                    <PrimaryButton
+                      label={t(language, "acceptChallenge")}
+                      variant="secondary"
+                      onPress={() => acceptChallenge(challenge)}
+                      loading={acceptingChallengeId === challenge.challengeId}
+                      disabled={!canJoinMoreCompetitions}
+                    />
+                  )}
                 </View>
               ))}
             </View>
@@ -962,6 +1124,25 @@ export default function CompetitionScreen() {
           <Text style={styles.title}>{setupSubject.name}</Text>
           <Text style={styles.heroText}>{challengeKind === "group" ? t(language, "groupCompetitionHint") : t(language, "createChallengeHint")}</Text>
         </View>
+
+        {challengeKind !== "group" ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Challenge format</Text>
+            <View style={styles.choiceWrap}>
+              <Pressable onPress={() => setChallengeKind("head_to_head")} style={[styles.choiceChip, challengeKind === "head_to_head" ? styles.choiceChipActive : null]}>
+                <Text style={[styles.choiceText, challengeKind === "head_to_head" ? styles.choiceTextActive : null]}>One-to-one</Text>
+              </Pressable>
+              <Pressable onPress={() => setChallengeKind("championship")} style={[styles.choiceChip, challengeKind === "championship" ? styles.choiceChipActive : null]}>
+                <Text style={[styles.choiceText, challengeKind === "championship" ? styles.choiceTextActive : null]}>Championship</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.text}>
+              {challengeKind === "championship"
+                ? "A public progressive competition. Competitors register interest, then enter the lobby during the final minute."
+                : "One competitor accepts the challenge and competes against the creator."}
+            </Text>
+          </View>
+        ) : null}
 
         {subjectSelector}
 
@@ -1055,23 +1236,105 @@ export default function CompetitionScreen() {
         </View>
 
         {challengeKind === "group" ? (
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>{t(language, "groupCompetitionStartTime")}</Text>
-            <Text style={styles.text}>{t(language, "groupCompetitionStartHint")}</Text>
-            <TextInput
-              value={groupStartTime}
-              onChangeText={setGroupStartTime}
-              placeholder="YYYY-MM-DD HH:mm"
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.codeInput}
-            />
-          </View>
+          <>
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Competition format</Text>
+              <View style={styles.choiceWrap}>
+                {(["one_off", "championship"] as GroupCompetitionFormat[]).map((entry) => (
+                  <Pressable key={entry} onPress={() => setGroupFormat(entry)} style={[styles.choiceChip, groupFormat === entry ? styles.choiceChipActive : null]}>
+                    <Text style={[styles.choiceText, groupFormat === entry ? styles.choiceTextActive : null]}>
+                      {entry === "one_off" ? "One-off" : "Championship"}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.text}>
+                {groupFormat === "championship"
+                  ? "At least three competitors play progressively harder rounds until two finalists compete for the Championship."
+                  : "Every participant competes once and the highest score wins."}
+              </Text>
+            </View>
+
+            {groupFormat === "championship" ? (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>Elimination rule</Text>
+                <View style={styles.choiceWrap}>
+                  {(["single", "double", "staggered"] as ChampionshipEliminationMode[]).map((entry) => (
+                    <Pressable key={entry} onPress={() => setChampionshipEliminationMode(entry)} style={[styles.choiceChip, championshipEliminationMode === entry ? styles.choiceChipActive : null]}>
+                      <Text style={[styles.choiceText, championshipEliminationMode === entry ? styles.choiceTextActive : null]}>
+                        {entry === "single" ? "Single" : entry === "double" ? "Double" : "Staggered"}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Text style={styles.text}>
+                  {championshipEliminationMode === "single"
+                    ? "The lowest-ranked competitor is eliminated after each round."
+                    : championshipEliminationMode === "double"
+                      ? "The two lowest-ranked competitors are eliminated where possible."
+                      : "Two are eliminated after Round 1, then one after each later round."}
+                </Text>
+              </View>
+            ) : null}
+
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>{t(language, "groupCompetitionStartTime")}</Text>
+              <Text style={styles.text}>
+                {groupFormat === "championship"
+                  ? "Use your local time in the format YYYY-MM-DD HH:mm. At least three competitors must join."
+                  : t(language, "groupCompetitionStartHint")}
+              </Text>
+              <TextInput
+                value={groupStartTime}
+                onChangeText={setGroupStartTime}
+                placeholder="YYYY-MM-DD HH:mm"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.codeInput}
+              />
+            </View>
+          </>
+        ) : null}
+
+        {challengeKind === "championship" ? (
+          <>
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Elimination rule</Text>
+              <View style={styles.choiceWrap}>
+                {(["single", "double", "staggered"] as ChampionshipEliminationMode[]).map((entry) => (
+                  <Pressable key={entry} onPress={() => setChampionshipEliminationMode(entry)} style={[styles.choiceChip, championshipEliminationMode === entry ? styles.choiceChipActive : null]}>
+                    <Text style={[styles.choiceText, championshipEliminationMode === entry ? styles.choiceTextActive : null]}>
+                      {entry === "single" ? "Single" : entry === "double" ? "Double" : "Staggered"}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.text}>
+                {championshipEliminationMode === "single"
+                  ? "The lowest-ranked competitor is eliminated after each round."
+                  : championshipEliminationMode === "double"
+                    ? "The two lowest-ranked competitors are eliminated where possible."
+                    : "Two are eliminated after Round 1, then one after each later round."}
+              </Text>
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Championship start time</Text>
+              <Text style={styles.text}>Use local time in the format YYYY-MM-DD HH:mm. Competitors can enter from 60 seconds until 5 seconds before this time.</Text>
+              <TextInput
+                value={groupStartTime}
+                onChangeText={setGroupStartTime}
+                placeholder="YYYY-MM-DD HH:mm"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.codeInput}
+              />
+            </View>
+          </>
         ) : null}
 
         <View style={styles.actionColumn}>
           <PrimaryButton
-            label={challengeKind === "group" ? t(language, "createGroupCompetition") : t(language, "createChallenge")}
+            label={challengeKind === "group" ? t(language, "createGroupCompetition") : challengeKind === "championship" ? "Create Championship" : t(language, "createChallenge")}
             onPress={challengeKind === "group" ? createScheduledGroupCompetition : createChallenge}
             loading={isCreatingChallenge}
             disabled={!canJoinMoreCompetitions}

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { buildLessonTimetablePlan, validateEditedLessonTimetablePlan } from "./lesson-timetable-planner.mjs";
+import { buildExamTimetablePlan, validateEditedExamTimetablePlan } from "./exam-timetable-planner.mjs";
 import { getAppOwnerEntitlement, getSchoolAdministrationContext } from "./school-store.mjs";
 import {
   SCHOOL_ADMIN_MODULES,
@@ -146,7 +148,9 @@ async function getSummary(principal, schoolId) {
         [schoolId]
       ),
       client.query(
-        `SELECT id, timetable_type AS "timetableType", name, status, created_at AS "createdAt"
+        `SELECT id, timetable_type AS "timetableType", name, status,
+                metadata -> 'lessonPlanner' AS "lessonPlanner", metadata -> 'examPlanner' AS "examPlanner",
+                created_at AS "createdAt"
          FROM quiks_timetables WHERE school_id = $1 AND status <> 'archived' ORDER BY created_at DESC`,
         [schoolId]
       ),
@@ -514,6 +518,68 @@ export async function schoolAdministrationRequest(principal, action, payload) {
       return client.query("INSERT INTO quiks_timetables (id, school_id, timetable_type, name) VALUES ($1, $2, $3, $4)", [id, schoolId, type, name]);
     },
   });
+  if (action === "lesson-timetable-generate") return createSimpleRecord(principal, payload, {
+    module: "operations.planning", action: "lesson_timetable.generated", entityType: "timetable",
+    insert: (client, { id, schoolId, payload }) => {
+      const plan = buildLessonTimetablePlan(payload);
+      return client.query(
+        `INSERT INTO quiks_timetables (id, school_id, timetable_type, name, metadata)
+         VALUES ($1, $2, 'lesson', $3, $4::jsonb)`,
+        [id, schoolId, plan.name, JSON.stringify({ lessonPlanner: plan })]
+      );
+    },
+  });
+  if (action === "lesson-timetable-update") {
+    const { context, activeModules } = await contextAndModules(principal, schoolId);
+    requireSchoolOperator(context);
+    requireModule(activeModules, "operations.planning");
+    const timetableId = String(payload.timetableId || "").trim();
+    if (!timetableId) badRequest("Choose the lesson timetable to update.");
+    const plan = validateEditedLessonTimetablePlan(payload.plan);
+    return withSchoolTransaction(schoolId, async (client) => {
+      const result = await client.query(
+        `UPDATE quiks_timetables
+         SET name = $3, metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{lessonPlanner}', $4::jsonb, true), updated_at = now()
+         WHERE school_id = $1 AND id = $2 AND timetable_type = 'lesson' AND status <> 'archived'
+         RETURNING id`,
+        [schoolId, timetableId, plan.name, JSON.stringify(plan)]
+      );
+      if (!result.rowCount) throw Object.assign(new Error("Lesson timetable not found."), { statusCode: 404 });
+      await audit(client, context, "lesson_timetable.updated", "timetable", timetableId, { name: plan.name, className: plan.className });
+      return { id: timetableId };
+    });
+  }
+  if (action === "exam-timetable-generate") return createSimpleRecord(principal, payload, {
+    module: "operations.planning", action: "exam_timetable.generated", entityType: "timetable",
+    insert: (client, { id, schoolId, payload }) => {
+      const plan = buildExamTimetablePlan(payload);
+      return client.query(
+        `INSERT INTO quiks_timetables (id, school_id, timetable_type, name, metadata)
+         VALUES ($1, $2, 'exam', $3, $4::jsonb)`,
+        [id, schoolId, plan.name, JSON.stringify({ examPlanner: plan })]
+      );
+    },
+  });
+  if (action === "exam-timetable-update") {
+    const { context, activeModules } = await contextAndModules(principal, schoolId);
+    requireSchoolOperator(context);
+    requireModule(activeModules, "operations.planning");
+    const timetableId = String(payload.timetableId || "").trim();
+    if (!timetableId) badRequest("Choose the examination timetable to update.");
+    const plan = validateEditedExamTimetablePlan(payload.plan);
+    return withSchoolTransaction(schoolId, async (client) => {
+      const result = await client.query(
+        `UPDATE quiks_timetables
+         SET name = $3, metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{examPlanner}', $4::jsonb, true), updated_at = now()
+         WHERE school_id = $1 AND id = $2 AND timetable_type = 'exam' AND status <> 'archived'
+         RETURNING id`,
+        [schoolId, timetableId, plan.name, JSON.stringify(plan)]
+      );
+      if (!result.rowCount) throw Object.assign(new Error("Examination timetable not found."), { statusCode: 404 });
+      await audit(client, context, "exam_timetable.updated", "timetable", timetableId, { name: plan.name, className: plan.className });
+      return { id: timetableId };
+    });
+  }
   if (action === "timetable-entry-create") return createSimpleRecord(principal, payload, {
     module: "operations.planning", action: "timetable.entry.created", entityType: "timetable_entry",
     insert: (client, { id, schoolId, payload }) => {

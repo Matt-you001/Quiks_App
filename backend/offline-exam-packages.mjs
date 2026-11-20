@@ -72,6 +72,7 @@ function studentQuestion(question) {
     points: Math.max(1, Number(question.points ?? 1)),
     ...(question.maxWords ? { maxWords: Number(question.maxWords) } : {}),
     ...(question.image ? { image: question.image } : {}),
+    ...(question.referenceMaterialId ? { referenceMaterialId: question.referenceMaterialId } : {}),
   };
 }
 
@@ -111,6 +112,7 @@ export function createOfflineExamPackages({ activity, classroom, activationCode,
     navigationMode: activity.navigationMode ?? "free",
     exitPolicy: activity.exitPolicy ?? "warn_record",
     questions: activity.questions.map(studentQuestion),
+    referenceMaterials: activity.referenceMaterials ?? [],
     issuedAt: now,
   };
   const slug = safeName(activity.title);
@@ -136,7 +138,9 @@ export function createOfflineExamPackages({ activity, classroom, activationCode,
         answer: question.answer,
         explanation: question.explanation,
         markingGuide: question.markingGuide,
+        referenceMaterialId: question.referenceMaterialId,
       })),
+      referenceMaterials: activity.referenceMaterials ?? [],
       issuedAt: now,
     };
     result.teacherFilename = `${slug}-marking-v${payload.packageVersion}.qmark`;

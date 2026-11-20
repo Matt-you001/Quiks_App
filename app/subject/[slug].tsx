@@ -22,8 +22,9 @@ export default function SubjectDetailScreen() {
   const [subscriptionTier, setSubscriptionTier] = useState<SubscriptionTier>("free");
   const [mode, setMode] = useState<"quiz" | "training">(appVariant.defaultMode);
   const [selectedGrade, setSelectedGrade] = useState(grades[0]);
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const language = profile?.language ?? "en";
-  const subject = getSubjectById(slug, language);
+  const subject = getSubjectById(slug, language, profile);
 
   const load = useCallback(async () => {
     const state = await readAppState();
@@ -35,6 +36,7 @@ export default function SubjectDetailScreen() {
     setProfile(currentProfile);
     setResults(currentProfile ? state.results[currentProfile.id] ?? [] : []);
     setSubscriptionTier(state.subscriptionTier);
+    setProfileLoaded(true);
   }, [slug]);
 
   useFocusEffect(
@@ -58,6 +60,10 @@ export default function SubjectDetailScreen() {
   useEffect(() => {
     setSelectedGrade(bestUnlockedGrade);
   }, [bestUnlockedGrade]);
+
+  if (!profileLoaded) {
+    return <AppBackground webContentWidth="narrow"><Text style={styles.loadingText}>Loading course…</Text></AppBackground>;
+  }
 
   if (!subject) {
     return (
@@ -229,4 +235,5 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     padding: 20,
   },
+  loadingText: { marginTop: 40, color: palette.white, textAlign: "center", fontWeight: "800" },
 });

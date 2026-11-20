@@ -7,7 +7,9 @@ import * as Sharing from "expo-sharing";
 import { palette } from "../lib/theme";
 import { MathText } from "./MathText";
 import { cleanNoteText } from "../lib/lesson-note-text";
-import { createSchoolClass, getSchoolClassDetails, linkSchoolClass, listSchoolClasses, updateSchoolClassNaming } from "../services/ai";
+import { getSubjectsForVariant } from "../lib/subjects";
+import type { AppVariant } from "../lib/app-variant";
+import { createSchoolClass, getSchoolClassDetails, linkSchoolClass, listSchoolClasses, reviewSchoolClassActivity, updateSchoolClassNaming } from "../services/ai";
 import type { SchoolClassNaming, SchoolClassNamingMode, SchoolMembership } from "../types/app";
 import type { SchoolClassDetails, SchoolClassRecord } from "../types/school-classrooms";
 
@@ -42,10 +44,13 @@ function ClassResultsTable({ details }: { details: SchoolClassDetails }) {
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState("");
   const students = details.members.filter(member => member.role === "student" && member.status === "active");
-  const activityIds = new Set(details.results.map(result => result.activityId));
   const publishedAt = new Map<string, number>();
-  details.results.forEach(result => publishedAt.set(result.activityId, Math.max(publishedAt.get(result.activityId) ?? 0, result.teacherSubmittedAt)));
-  const allActivities = details.activities.filter(activity => activityIds.has(activity.id));
+  details.results.forEach(result => publishedAt.set(result.activityId, Math.max(publishedAt.get(result.activityId) ?? 0, result.schoolRecordedAt ?? result.teacherSubmittedAt ?? result.submittedAt)));
+  const activityById = new Map(details.activities.map(activity => [activity.id, activity]));
+  details.results.forEach(result => {
+    if (!activityById.has(result.activityId)) activityById.set(result.activityId, { id: result.activityId, title: result.title, subjectName: result.subject, type: result.type, questionCount: 0, questions: [] });
+  });
+  const allActivities = [...activityById.values()].filter(activity => details.results.some(result => result.activityId === activity.id));
   const subjects = useMemo(() => [...new Set(allActivities.map(activity => activity.subjectName).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [details.activities, details.results]);
   const dates = useMemo(() => [...new Set(allActivities.map(activity => localDateKey(publishedAt.get(activity.id) ?? 0)))].filter(value => value !== localDateKey(0)).sort((a, b) => b.localeCompare(a)), [details.activities, details.results]);
   const activities = allActivities.filter(activity => sortBy === "subject" ? !subject || activity.subjectName === subject : !date || localDateKey(publishedAt.get(activity.id) ?? 0) === date).sort((a, b) => {
@@ -90,7 +95,7 @@ function ClassResultsTable({ details }: { details: SchoolClassDetails }) {
     await FileSystem.writeAsStringAsync(path, csv, { encoding: FileSystem.EncodingType.UTF8 });
     await Sharing.shareAsync(path, { mimeType: "text/csv", dialogTitle: "Save class results table" });
   }
-  if (!allActivities.length) return <Text>No activity results have been submitted by the class teacher yet.</Text>;
+  if (!allActivities.length) return <Text>No results have been submitted for this class yet.</Text>;
   return <View style={s.stack}>
     <View style={s.row}>
       <View style={s.resultControl}><Select label="Sort by" value={sortBy} options={[{ id: "subject", name: "Subject" }, { id: "date", name: "Date" }]} onChange={value => setSortBy(value as "subject" | "date")}/></View>
@@ -121,6 +126,8 @@ export function SchoolClassesPanel({ schoolId, memberships, variants, classNamin
   const [classes, setClasses] = useState<SchoolClassRecord[]>([]);
   const [name, setName] = useState(""); const [teacher, setTeacher] = useState("");
   const [variant, setVariant] = useState(variants[0] ?? "children");
+  const [classSubjectId, setClassSubjectId] = useState("");
+  const [customClassSubject, setCustomClassSubject] = useState("");
   const [policy, setPolicy] = useState<"shared" | "teacher_generated">("shared");
   const [code, setCode] = useState(""); const [busy, setBusy] = useState(false);
   const [error, setError] = useState(""); const [message, setMessage] = useState("");
@@ -129,13 +136,24 @@ export function SchoolClassesPanel({ schoolId, memberships, variants, classNamin
   const [customNamingLabel, setCustomNamingLabel] = useState(classNaming.mode === "custom" ? classNaming.label : "Class level");
   const [customNames, setCustomNames] = useState(classNaming.mode === "custom" ? classNaming.names.join(", ") : "");
   const [tab, setTab] = useState("Students"); const [expanded, setExpanded] = useState<string | null>(null);
+  const [reviewComments, setReviewComments] = useState<Record<string, string>>({});
   async function load() { setClasses((await listSchoolClasses(schoolId)).classes); }
   async function run(task: () => Promise<void>) {
     if (busy) return; setBusy(true); setError(""); setMessage("");
     try { await task(); } catch (e) { setError(e instanceof Error ? e.message : "Unable to complete the classroom request."); } finally { setBusy(false); }
   }
   useEffect(() => { void run(load); }, [schoolId]);
+  const classSubjects = useMemo(() => getSubjectsForVariant(variant as AppVariant).map(subject => ({ id: subject.id, name: subject.name })), [variant]);
+  useEffect(() => {
+    if (classSubjectId && classSubjectId !== "__custom__" && !classSubjects.some(subject => subject.id === classSubjectId)) setClassSubjectId("");
+  }, [classSubjectId, classSubjects]);
   async function view(id: string, initialTab = "Students") { setSelected(await getSchoolClassDetails(schoolId, id)); setTab(initialTab); setExpanded(null); }
+  async function reviewActivity(activityId: string, decision: "approve" | "approve_and_publish" | "request_changes") {
+    if (!selected) return;
+    await reviewSchoolClassActivity({ schoolId, classId: selected.classroom.classId, activityId, decision, comment: reviewComments[activityId]?.trim() || undefined });
+    await view(selected.classroom.classId, "Activities");
+    setMessage(decision === "approve" ? "Activity approved. The teacher can now publish it." : decision === "approve_and_publish" ? "Activity approved and published to the class." : "The activity was returned to the teacher with your requested changes.");
+  }
   const teachers = memberships.filter(m => m.role === "teacher" && m.status === "active");
   return <View style={s.stack}>
     <View style={s.card}><Text style={s.heading}>School classrooms</Text><Text>School-linked teachers' classes appear here automatically. Register a teacher's class code to confirm its link. Records stay shared with Classroom.</Text><Button label="Refresh classes" disabled={busy} onPress={() => void run(async () => { await load(); if (selected) await view(selected.classroom.classId); })}/></View>
@@ -152,25 +170,34 @@ export function SchoolClassesPanel({ schoolId, memberships, variants, classNamin
     <View style={s.card}><Text style={s.heading}>Create a school class</Text>
       <TextInput accessibilityLabel="Class name" placeholder="Class name, e.g. Science Champions or JSS 1A" value={name} onChangeText={setName} style={s.input}/>
       <Select label="App variant" value={variant} options={variants.map(id => ({ id, name: id === "uni" ? "Quiks Advance" : id === "teens" ? "Quiks Teens" : "Quiks Children" }))} onChange={setVariant}/>
+      <Select label="Subject (optional)" value={classSubjectId} options={[{ id: "", name: "Multiple / all subjects" }, ...classSubjects, { id: "__custom__", name: "Other / Custom subject" }]} onChange={setClassSubjectId}/>
+      {classSubjectId === "__custom__" ? <TextInput accessibilityLabel="Custom subject" placeholder="Enter the subject" value={customClassSubject} onChangeText={setCustomClassSubject} maxLength={100} style={s.input}/> : null}
+      <Text>Choose a subject when this class is dedicated to one subject. Leave it as Multiple / all subjects for a general class.</Text>
       <Select label="Assigned teacher" value={teacher} options={teachers.map(m => ({ id: m.membershipId, name: `${m.displayName} (${m.email})` }))} onChange={setTeacher}/>
       {!teachers.length && <Text>Enrol and approve a teacher under Members & invitations first.</Text>}
       <Select label="Class codes" value={policy} options={[{ id: "shared", name: "Same code for assigned teacher and students" }, { id: "teacher_generated", name: "Teacher generates a separate student code" }]} onChange={v => setPolicy(v as typeof policy)}/>
-      <Button label="Create class" disabled={busy || !name.trim() || !teacher} onPress={() => void run(async () => { const result = await createSchoolClass({ schoolId, className: name, teacherMembershipId: teacher, appVariant: variant, codePolicy: policy }); setName(""); await load(); await view(result.classroom.classId); setMessage("Class created. Share its teacher code with the assigned teacher."); })}/>
+      <Button label="Create class" disabled={busy || !name.trim() || !teacher || (classSubjectId === "__custom__" && !customClassSubject.trim())} onPress={() => void run(async () => {
+        const selectedSubject = classSubjectId === "__custom__"
+          ? { id: "custom", name: customClassSubject.trim() }
+          : classSubjects.find(subject => subject.id === classSubjectId);
+        const result = await createSchoolClass({ schoolId, className: name, teacherMembershipId: teacher, appVariant: variant, codePolicy: policy, subject: selectedSubject ?? null });
+        setName(""); setClassSubjectId(""); setCustomClassSubject(""); await load(); await view(result.classroom.classId); setMessage("Class created. Share its teacher code with the assigned teacher.");
+      })}/>
     </View>
     <View style={s.card}><Text style={s.heading}>Register a teacher-created class</Text><TextInput accessibilityLabel="Teacher's class code" placeholder="Class code from the teacher" value={code} onChangeText={setCode} autoCapitalize="characters" style={s.input}/><Button label="Link class to school" disabled={busy || !code.trim()} onPress={() => void run(async () => { await linkSchoolClass(schoolId, code); setCode(""); await load(); setMessage("Class linked. Its records are available in the school portal."); })}/></View>
     {!busy && !classes.length && <Text>No school classrooms yet.</Text>}
-    {classes.map(c => <View key={c.classId} style={s.card}><Text style={s.heading}>{c.className}</Text><Text>{c.appVariant === "uni" ? "Quiks Advance" : c.appVariant === "teens" ? "Quiks Teens" : "Quiks Children"} · {c.teacherName} · {c.awaitingTeacher ? "Awaiting teacher" : "Open"}</Text><Text>{c.studentCount} students · {c.activityCount} activities · {c.noteCount} lesson notes</Text><View style={s.row}><Button label="View students" disabled={busy} onPress={() => void run(() => view(c.classId, "Students"))}/><Button label="View results" disabled={busy} onPress={() => void run(() => view(c.classId, "Results"))}/></View></View>)}
-    {selected && <Modal visible animationType="slide" onRequestClose={() => setSelected(null)}><ScrollView contentContainerStyle={{ padding: 20 }}><View style={s.card}><Button label="Close records" onPress={() => setSelected(null)}/><Text style={s.heading}>{selected.classroom.className} — records</Text><Text>Teacher: {selected.classroom.teacherName}</Text>
+    {classes.map(c => <View key={c.classId} style={s.card}><Text style={s.heading}>{c.className}</Text><Text>{c.appVariant === "uni" ? "Quiks Advance" : c.appVariant === "teens" ? "Quiks Teens" : "Quiks Children"} · {c.teacherName} · {c.awaitingTeacher ? "Awaiting teacher" : "Open"}</Text><Text>Subject: {c.subjectName ?? "Multiple / all subjects"}</Text><Text>{c.studentCount} students · {c.activityCount} activities · {c.noteCount} lesson notes</Text><View style={s.row}><Button label="View students" disabled={busy} onPress={() => void run(() => view(c.classId, "Students"))}/><Button label="View results" disabled={busy} onPress={() => void run(() => view(c.classId, "Results"))}/></View></View>)}
+    {selected && <Modal visible animationType="slide" onRequestClose={() => setSelected(null)}><ScrollView contentContainerStyle={{ padding: 20 }}><View style={s.card}><Button label="Close records" onPress={() => setSelected(null)}/><Text style={s.heading}>{selected.classroom.className} — records</Text><Text>Teacher: {selected.classroom.teacherName}</Text><Text>Subject: {selected.classroom.subjectName ?? "Multiple / all subjects"}</Text>
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}{message ? <Text>{message}</Text> : null}
       {selected.classroom.teacherAccessCode && <View><Text selectable>Teacher code: {selected.classroom.teacherAccessCode}</Text><Button label="Copy teacher code" onPress={() => void run(async () => { await Clipboard.setStringAsync(selected.classroom.teacherAccessCode!); setMessage("Teacher code copied."); })}/></View>}
       <Text selectable>Student code: {selected.classroom.classCode ?? "Assigned teacher must generate it in Classroom"}</Text>
       {selected.classroom.classCode && <Button label="Copy student code" onPress={() => void run(async () => { await Clipboard.setStringAsync(selected.classroom.classCode!); setMessage("Student code copied."); })}/>}
       <View style={s.row}>{["Students", "Activities", "Notes", "Chat", "Results"].map(t => <Pressable key={t} accessibilityRole="button" accessibilityState={{ selected: tab === t }} style={[s.input, tab === t && s.active]} onPress={() => { setTab(t); setExpanded(null); }}><Text>{t}</Text></Pressable>)}</View>
       {tab === "Students" && <><Text style={s.heading}>Students in this class</Text><Text>{selected.members.filter(m => m.role === "student" && m.status === "active").length} active students</Text>{selected.members.filter(m => m.role === "student").map(m => <View key={m.membershipId} style={s.record}><Text style={s.label}>{m.name}</Text><Text>{m.status === "active" ? "Active" : m.status}</Text></View>)}</>}
-      {tab === "Activities" && <><Text>{selected.activities.length} activities</Text>{selected.activities.map(a => <View key={a.id} style={s.record}><Text style={s.label}>{a.title}</Text><Text>{a.type} · {a.subjectName} · {a.questionCount} questions</Text><Button label={expanded === a.id ? "Hide questions" : "View questions"} onPress={() => setExpanded(expanded === a.id ? null : a.id)}/>{expanded === a.id && a.questions.map((q, i) => <View key={i} style={s.record}><MathText value={`${i + 1}. ${q.prompt}`}/>{q.options.map((option, j) => <MathText key={j} value={`${String.fromCharCode(65 + j)}. ${option}`}/>)}<MathText value={`Answer: ${q.answer}`}/><MathText value={q.explanation}/></View>)}</View>)}</>}
+      {tab === "Activities" && <><Text>{selected.activities.length} activities</Text>{selected.activities.map(a => <View key={a.id} style={s.record}><Text style={s.label}>{a.title}</Text><Text>{a.type} · {a.subjectName} · {a.questionCount} questions</Text>{a.administratorReviewRequired ? <Text style={a.reviewStatus === "changes_requested" ? s.error : s.label}>{a.reviewStatus === "pending_review" ? "Awaiting your review" : a.reviewStatus === "changes_requested" ? "Changes requested" : a.reviewStatus === "approved" ? "Approved — awaiting teacher publication" : a.reviewStatus === "published" ? "Approved and published" : "Administrator review"}</Text> : <Text>Published directly by teacher</Text>}<Button label={expanded === a.id ? "Hide questions" : "View questions"} onPress={() => setExpanded(expanded === a.id ? null : a.id)}/>{expanded === a.id && <>{a.questions.map((q, i) => <View key={i} style={s.record}><MathText value={`${i + 1}. ${q.prompt}`}/>{q.options.map((option, j) => <MathText key={j} value={`${String.fromCharCode(65 + j)}. ${option}`}/>)}<MathText value={`Answer: ${q.answer}`}/><MathText value={q.explanation}/></View>)}{a.administratorReviewRequired && a.reviewStatus === "pending_review" ? <View style={s.card}><Text style={s.label}>Review decision</Text><TextInput accessibilityLabel="Review comment" value={reviewComments[a.id] ?? ""} onChangeText={value => setReviewComments(current => ({ ...current, [a.id]: value }))} placeholder="Optional approval note, or explain required changes" multiline style={s.input}/><View style={s.row}><Button label="Approve only" disabled={busy} onPress={() => void run(() => reviewActivity(a.id, "approve"))}/><Button label="Approve & publish" disabled={busy} onPress={() => void run(() => reviewActivity(a.id, "approve_and_publish"))}/><Button label="Request changes" disabled={busy || !(reviewComments[a.id] ?? "").trim()} onPress={() => void run(() => reviewActivity(a.id, "request_changes"))}/></View></View> : null}</>}</View>)}</>}
       {tab === "Notes" && <><Text>{selected.notes.length} lesson notes</Text>{selected.notes.map(n => <View key={n.noteId} style={s.record}><Text style={s.label}>{n.title || n.topic}</Text><Text>{n.subject} · {n.status}</Text><Button label={expanded === n.noteId ? "Close note" : "Read note"} onPress={() => setExpanded(expanded === n.noteId ? null : n.noteId)}/>{expanded === n.noteId && <><MathText value={cleanNoteText(n.content)}/>{(n.illustrations ?? []).map((ill, i) => <View key={i} style={[s.card, s.active]}><Text style={s.heading}>{ill.title}</Text>{ill.imageDataBase64 ? <Image source={{ uri: `data:${ill.imageMimeType || "image/png"};base64,${ill.imageDataBase64}` }} accessibilityLabel={ill.imageAltText || ill.title} resizeMode="contain" style={s.lessonImage}/> : null}{ill.points.map((point, j) => <View key={j} style={s.record}><Text>{j + 1}. {cleanNoteText(point)}</Text>{j < ill.points.length - 1 && <Text>↓</Text>}</View>)}<Text>{ill.caption}</Text></View>)}</>}</View>)}</>}
       {tab === "Chat" && <><Text>{selected.messages.length} messages</Text>{selected.messages.map(m => <View key={m.messageId} style={s.record}><Text style={s.label}>{m.senderName} · {new Date(m.createdAt).toLocaleString()}</Text><Text>{m.text}</Text></View>)}</>}
-      {tab === "Results" && <><Text style={s.heading}>Teacher-submitted class results</Text><Text>Only activity results explicitly submitted by the class teacher appear here. Each activity has its own column.</Text><ClassResultsTable details={selected}/><Button label="Open results register & reports" onPress={() => { setSelected(null); onResults(); }}/></>}
+      {tab === "Results" && <><Text style={s.heading}>Class results</Text><Text>This table combines Quiks activity results and externally obtained results entered and submitted by the class teacher. Each assessed activity has its own column.</Text><ClassResultsTable details={selected}/><Button label="Open results register & reports" onPress={() => { setSelected(null); onResults(); }}/></>}
       <Button label="Close records" onPress={() => setSelected(null)}/>
     </View></ScrollView></Modal>}
   </View>;

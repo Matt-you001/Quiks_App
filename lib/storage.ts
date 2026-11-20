@@ -9,7 +9,7 @@ import {
 } from "./firebase";
 import { DEFAULT_LANGUAGE, normalizeLanguage } from "./i18n";
 import { getSubjectDisplayName } from "./subjects";
-import type { AppAccount, Question, SessionResult, StoredAppState, SubscriptionTier, UserProfile, UserRole } from "../types/app";
+import type { AppAccount, Question, SessionResult, StoredAppState, SubscriptionTier, UserCreatedCourse, UserProfile, UserRole } from "../types/app";
 
 const STORAGE_KEY = "quiks_mobile_state_v1";
 const QUESTION_HISTORY_KEY = "quiks_question_history_v1";
@@ -53,7 +53,28 @@ function normalizeProfile(profile: UserProfile): UserProfile {
     language: normalizeLanguage(profile.language ?? DEFAULT_LANGUAGE),
     role: normalizeUserRole(profile.role),
     quiksId: normalizeQuiksId(profile.quiksId, profile.id),
+    createdCourses: normalizeCreatedCourses(profile.createdCourses),
   };
+}
+
+function normalizeCreatedCourses(courses: UserCreatedCourse[] | undefined): UserCreatedCourse[] {
+  if (!Array.isArray(courses)) return [];
+  const seen = new Set<string>();
+  return courses.flatMap((course) => {
+    const id = String(course?.id ?? "").trim().slice(0, 120);
+    const name = String(course?.name ?? "").trim().slice(0, 100);
+    if (!id || !name || seen.has(id)) return [];
+    seen.add(id);
+    return [{
+      id,
+      name,
+      subtitle: String(course?.subtitle ?? "").trim().slice(0, 160),
+      description: String(course?.description ?? "").trim().slice(0, 500),
+      topics: Array.from(new Set((Array.isArray(course?.topics) ? course.topics : []).map((topic) => String(topic).trim().slice(0, 100)).filter(Boolean))).slice(0, 30),
+      createdAt: Number.isFinite(Number(course?.createdAt)) ? Number(course.createdAt) : 0,
+      icon: String(course?.icon ?? "book-education-outline").trim().slice(0, 80) || "book-education-outline",
+    }];
+  }).slice(0, 50);
 }
 
 function normalizeUserRole(role?: string): UserRole {

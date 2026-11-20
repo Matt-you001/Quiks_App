@@ -4,6 +4,8 @@ import { join } from "node:path";
 const root = process.cwd();
 const buildsRoot = join(root, "web-builds");
 const hostingRoot = join(root, "web-hosting");
+const rootOnly = process.argv.includes("--root-only");
+const stableEntryScriptName = "entry.js";
 
 const routesByVariant = {
   children: [
@@ -95,7 +97,11 @@ function getEntryScriptName(variant) {
   return readdirSync(webDir).find((file) => /^entry-.*\.js$/.test(file)) ?? null;
 }
 
-function createWrapperHtml(variant, pageTitle, entryScriptName) {
+function entryVersion(entryScriptName) {
+  return entryScriptName?.match(/^entry-(.+)\.js$/)?.[1] ?? "current";
+}
+
+function createWrapperHtml(variant, pageTitle, version) {
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -111,62 +117,78 @@ function createWrapperHtml(variant, pageTitle, entryScriptName) {
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>
     <div id="root"></div>
-    <script src="../expo/static/js/web/${entryScriptName}" defer></script>
+    <script src="../expo/static/js/web/${stableEntryScriptName}?v=${version}" defer></script>
   </body>
 </html>
 `;
 }
 
 for (const variant of Object.keys(routesByVariant)) {
+  const sourceIndex = join(buildsRoot, variant, "index.html");
   const sourceExpoDir = join(buildsRoot, variant, "_expo");
+  const targetRoot = join(hostingRoot, variant);
   const targetExpoDir = join(hostingRoot, variant, "expo");
   const targetIndex = join(hostingRoot, variant, "index.html");
   const entryScriptName = getEntryScriptName(variant);
+  const version = entryVersion(entryScriptName);
 
   if (!existsSync(sourceExpoDir) || !entryScriptName) {
     continue;
   }
 
+  mkdirSync(targetRoot, { recursive: true });
   rmSync(targetExpoDir, { recursive: true, force: true });
   cpSync(sourceExpoDir, targetExpoDir, { recursive: true });
+  cpSync(
+    join(targetExpoDir, "static", "js", "web", entryScriptName),
+    join(targetExpoDir, "static", "js", "web", stableEntryScriptName)
+  );
+  rmSync(join(targetExpoDir, "static", "js", "web", entryScriptName));
 
+  if (!existsSync(targetIndex) && existsSync(sourceIndex)) {
+    cpSync(sourceIndex, targetIndex);
+  }
   if (existsSync(targetIndex)) {
-    const original = readFileSync(targetIndex, "utf8");
+    const original = readFileSync(targetIndex, "utf8")
+      .replace(/src="\/?_expo\/static\/js\/web\/entry-.*?\.js"/, `src="./expo/static/js/web/${stableEntryScriptName}?v=${version}"`);
     const withVariant = /<meta name="quiks-variant"/i.test(original)
       ? original.replace(/<meta name="quiks-variant" content="[^"]*"\s*\/?>/i, `<meta name="quiks-variant" content="${variant}" />`)
       : original.replace(/<meta charset="utf-8"\s*\/?>/i, `$&\n    <meta name="quiks-variant" content="${variant}" />`);
     const updated = withVariant.replace(
-      /src="\.\/expo\/static\/js\/web\/entry-.*?\.js"/,
-      `src="./expo/static/js/web/${entryScriptName}"`
+      /src="\.\/expo\/static\/js\/web\/entry(?:-.*?\.js|\.js)(?:\?v=[^"]+)?"/,
+      `src="./expo/static/js/web/${stableEntryScriptName}?v=${version}"`
     );
     writeFileSync(targetIndex, updated, "utf8");
   }
 
   for (const [route, pageTitle] of routesByVariant[variant]) {
     const routeDir = join(hostingRoot, variant, route);
-    mkdirSync(routeDir, { recursive: true });
-    writeFileSync(join(routeDir, "index.html"), createWrapperHtml(variant, pageTitle, entryScriptName), "utf8");
+    const routeFile = join(routeDir, "index.html");
+    if (!rootOnly) {
+      const routeDir = join(hostingRoot, variant, route);
+      mkdirSync(routeDir, { recursive: true });
+      writeFileSync(routeFile, createWrapperHtml(variant, pageTitle, version), "utf8");
+    }
   }
 
   const hostedWebDir = join(targetExpoDir, "static", "js", "web");
-  const hostedEntries = readdirSync(hostedWebDir).filter((file) => /^entry-.*\.js$/.test(file));
-  if (hostedEntries.length !== 1 || hostedEntries[0] !== entryScriptName) {
+  const hostedEntries = readdirSync(hostedWebDir).filter((file) => /^entry(?:-.*)?\.js$/.test(file));
+  if (hostedEntries.length !== 1 || hostedEntries[0] !== stableEntryScriptName) {
     throw new Error(
-      `${variant} hosting must contain exactly ${entryScriptName}; found ${hostedEntries.join(", ") || "none"}.`
+      `${variant} hosting must contain exactly ${stableEntryScriptName}; found ${hostedEntries.join(", ") || "none"}.`
     );
   }
 
-  const appPages = [
-    targetIndex,
-    ...routesByVariant[variant].map(([route]) => join(hostingRoot, variant, route, "index.html")),
-  ];
+  const appPages = rootOnly
+    ? [targetIndex]
+    : [targetIndex, ...routesByVariant[variant].map(([route]) => join(hostingRoot, variant, route, "index.html"))];
   for (const appPage of appPages) {
     const html = readFileSync(appPage, "utf8");
-    const referencedEntries = html.match(/entry-[^"']+\.js/g) ?? [];
-    if (referencedEntries.length !== 1 || referencedEntries[0] !== entryScriptName) {
+    const referencedEntries = html.match(/entry(?:-[^"']+)?\.js/g) ?? [];
+    if (referencedEntries.length !== 1 || referencedEntries[0] !== stableEntryScriptName) {
       throw new Error(`${appPage} points to a stale or missing web bundle.`);
     }
   }
 }
 
-console.log("Hosted web bundles and route wrappers refreshed.");
+console.log(rootOnly ? "Hosted web bundles and root index files refreshed." : "Hosted web bundles and route wrappers refreshed.");

@@ -80,9 +80,11 @@ export default function QuiksSchoolScreen() {
             <View style={styles.flex}>
               <Text style={styles.memberName}>{item.schoolName}</Text>
               <Text style={styles.meta}>{item.role.replace("_", " ")} · {item.status}</Text>
-              {item.schoolLicenceStatus && item.schoolLicenceStatus !== "active" ? (
+              {!access.allowed ? (
+                <Text style={access.reason === "unavailable" ? styles.unavailableLicence : administrationActive ? styles.packageNotice : styles.expiredLicence}>{administrationActive ? `School Package: ${access.title}. Administration licence: Active. Open the portal to use administration functions.` : `${access.message} The portal remains available so licensed sections can be reviewed.`}</Text>
+              ) : !item.academicPackageEntitlements && !Array.isArray(item.academicPackages) && item.schoolLicenceStatus && item.schoolLicenceStatus !== "active" ? (
                 <Text style={styles.expiredLicence}>Academic licence {item.schoolLicenceStatus}{item.schoolLicenceExpiresAt ? ` · ended ${new Date(item.schoolLicenceExpiresAt).toLocaleDateString()}` : ""}. The portal remains available; licensed sections are controlled inside.</Text>
-              ) : item.role === "school_admin" && !item.schoolLicenceStatus ? <Text style={styles.expiredLicence}>Licence status could not be verified. Refresh or sign in again.</Text> : !access.allowed ? <Text style={access.reason === "unavailable" ? styles.unavailableLicence : administrationActive ? styles.packageNotice : styles.expiredLicence}>{administrationActive ? `School Package: ${access.title}. Administration licence: Active. Open the portal to use administration functions.` : `${access.message} The portal remains available so licensed sections can be reviewed.`}</Text> : null}
+              ) : item.role === "school_admin" && !item.schoolLicenceStatus && !item.academicPackageEntitlements ? <Text style={styles.expiredLicence}>Licence status could not be verified. Refresh or sign in again.</Text> : null}
             </View>
             {item.role === "school_admin" && item.status === "active" ? (
               <Pressable style={styles.smallButton} onPress={() => router.push({ pathname: "/school-admin", params: { schoolId: item.schoolId } } as never)}><Text style={styles.smallText}>Manage</Text></Pressable>

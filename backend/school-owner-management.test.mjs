@@ -13,6 +13,7 @@ process.env.QUIKS_OWNER_UIDS = "";
 const now = Date.now();
 const school = {
   id: "school-1", schoolCode: "SCHOOL1", name: "Original School", enrolmentOpen: true, enrolmentMode: "shared_code",
+  administratorSetup: { email: "admin@example.com" },
   profileFields: [], createdAt: now - 1000,
   licence: { plan: "term", status: "active", startAt: now - 1000, endAt: now + 10000, studentSeatLimit: 10, teacherSeatLimit: 2, allowedVariants: ["children"], gracePeriodDays: 0, features: { ai: true, classroom: true, cbt: true, lessonNotes: true, reports: true, integrations: false } },
 };
@@ -65,4 +66,18 @@ test("owner dashboard lists only independent sign-ups and merges their app varia
   const dashboard = await store.getOwnerDashboard(owner);
   assert.deepEqual(dashboard.individualSignups.map((account) => account.email), ["person@example.com"]);
   assert.deepEqual(dashboard.individualSignups[0].appVariants, ["children", "teens"]);
+});
+
+test("owner can change the designated school administrator email", async () => {
+  const updated = await store.updateSchoolRecord(owner, school.id, {
+    name: "Renewed School",
+    administratorEmail: "new-admin@example.com",
+    licence: { startAt: now, endAt: now + 30 * 86400000 },
+  });
+  assert.equal(updated.administratorSetup.email, "new-admin@example.com");
+  assert.equal(updated.administratorSetup.status, "invited");
+  assert.ok(updated.administratorSetup.invitationCode);
+  const dashboard = await store.getOwnerDashboard(owner);
+  assert.equal(dashboard.schools[0].administratorSetup.email, "new-admin@example.com");
+  assert.equal(dashboard.schools[0].administratorSetup.status, "invited");
 });

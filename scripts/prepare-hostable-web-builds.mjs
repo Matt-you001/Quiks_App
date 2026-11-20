@@ -24,6 +24,18 @@ const variantWebAssets = {
   },
 };
 
+const variantSeo = {
+  children: {
+    description: "Quiks Children is a guided learning app for younger learners, with subject practice, progress tracking and AI-supported study tools.",
+  },
+  teens: {
+    description: "Quiks Teens supports secondary-school study with quizzes, topic practice, competitions, classroom activities and progress tracking.",
+  },
+  uni: {
+    description: "Quiks Advance provides focused practice, lesson support and academic tools for tertiary and university learners.",
+  },
+};
+
 const androidAppLinks = {
   children: {
     packageName: "com.quiks.mobile",
@@ -49,6 +61,14 @@ const androidAppLinks = {
 const jsonMimeHtaccess = `<IfModule mod_mime.c>
   AddType application/json .json
 </IfModule>
+<IfModule mod_headers.c>
+  Header set X-Robots-Tag "noindex, follow"
+  <Files "entry.js">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </Files>
+</IfModule>
 `;
 
 const variantRouteTitles = {
@@ -56,6 +76,12 @@ const variantRouteTitles = {
   teens: "Quiks Teens",
   uni: "Quiks Advance",
 };
+
+// Route wrapper pages must not reference Expo's content-hashed filename. Those
+// wrappers normally stay deployed while only the root index and expo folder are
+// refreshed, so a hash change would otherwise leave deep-link refreshes pointing
+// at a deleted bundle and render a blank page.
+const stableEntryScriptName = "entry.js";
 
 const hostedRouteWrappers = {
   children: [
@@ -141,8 +167,13 @@ function getEntryScriptName(expoDir) {
   return readdirSync(webDir).find((file) => /^entry-.*\.js$/.test(file)) ?? null;
 }
 
-function createRouteWrapperHtml(variant, title, entryScriptName) {
+function entryVersion(entryScriptName) {
+  return entryScriptName?.match(/^entry-(.+)\.js$/)?.[1] ?? "current";
+}
+
+function createRouteWrapperHtml(variant, title, version) {
   const appTitle = variantRouteTitles[variant];
+  const description = variantSeo[variant]?.description ?? `${appTitle} learning application.`;
   return `<!DOCTYPE html>
 <html lang="en">
   <head>
@@ -150,6 +181,8 @@ function createRouteWrapperHtml(variant, title, entryScriptName) {
     <meta name="quiks-variant" content="${variant}" />
     <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+    <meta name="robots" content="noindex, follow" />
+    <meta name="description" content="${description}" />
     <title>${appTitle} | ${title}</title>
     <link rel="icon" type="image/png" sizes="512x512" href="../favicon.png" />
     <link rel="apple-touch-icon" href="../favicon.png" />
@@ -158,18 +191,18 @@ function createRouteWrapperHtml(variant, title, entryScriptName) {
   <body>
     <noscript>You need to enable JavaScript to run this app.</noscript>
     <div id="root"></div>
-    <script src="../expo/static/js/web/${entryScriptName}" defer></script>
+    <script src="../expo/static/js/web/${stableEntryScriptName}?v=${version}" defer></script>
   </body>
 </html>
 `;
 }
 
-function writeHostedRouteWrappers(targetDir, variant, entryScriptName) {
+function writeHostedRouteWrappers(targetDir, variant, version) {
   const routes = hostedRouteWrappers[variant] ?? [];
   for (const route of routes) {
     const routeDir = join(targetDir, route.route);
     mkdirSync(routeDir, { recursive: true });
-    writeFileSync(join(routeDir, "index.html"), createRouteWrapperHtml(variant, route.title, entryScriptName), "utf8");
+    writeFileSync(join(routeDir, "index.html"), createRouteWrapperHtml(variant, route.title, version), "utf8");
   }
 }
 
@@ -193,13 +226,17 @@ function writeAndroidAppLinks(targetDir, variant) {
 
   mkdirSync(wellKnownDir, { recursive: true });
   writeFileSync(join(wellKnownDir, "assetlinks.json"), `${JSON.stringify(statements, null, 2)}\n`, "utf8");
+  writeFileSync(join(targetDir, "robots.txt"), "User-agent: *\nAllow: /\n", "utf8");
   writeFileSync(join(targetDir, ".htaccess"), jsonMimeHtaccess, "utf8");
 }
 
 function injectHeadMarkup(html, variant) {
   const assets = variantWebAssets[variant];
+  const description = variantSeo[variant]?.description ?? `${assets.title} learning application.`;
   const faviconMarkup = [
     `<meta name="quiks-variant" content="${variant}" />`,
+    '<meta name="robots" content="noindex, follow" />',
+    `<meta name="description" content="${description}" />`,
     `<title>${assets.title}</title>`,
     '<link rel="icon" type="image/svg+xml" href="./logo.svg" />',
     '<link rel="icon" type="image/png" sizes="512x512" href="./favicon.png" />',
@@ -284,10 +321,22 @@ for (const variant of variants) {
   }
 
   const entryScriptName = getEntryScriptName(targetExpoDir);
+  const version = entryVersion(entryScriptName);
+
+  if (entryScriptName) {
+    const hashedEntryFile = join(targetExpoDir, "static", "js", "web", entryScriptName);
+    cpSync(
+      hashedEntryFile,
+      join(targetExpoDir, "static", "js", "web", stableEntryScriptName)
+    );
+    rmSync(hashedEntryFile);
+  }
 
   if (existsSync(indexFile)) {
     const original = readFileSync(indexFile, "utf8");
-    const rewiredExpoPath = original.replace(/src="\/?_expo\/static\/js\/web\//g, 'src="./expo/static/js/web/');
+    const rewiredExpoPath = original
+      .replace(/src="\/?_expo\/static\/js\/web\//g, 'src="./expo/static/js/web/')
+      .replace(/src="\.\/expo\/static\/js\/web\/entry-.*?\.js"/, `src="./expo/static/js/web/${stableEntryScriptName}?v=${version}"`);
     const cleaned = stripHostedHeaderShell(rewiredExpoPath);
     const updated = injectLocalFileGuard(injectHeadMarkup(cleaned, variant), variant);
     writeFileSync(indexFile, updated, "utf8");
@@ -299,7 +348,7 @@ for (const variant of variants) {
     writeFileSync(classroomInviteFile, classroomInviteLauncher, "utf8");
   }
   if (entryScriptName) {
-    writeHostedRouteWrappers(targetDir, variant, entryScriptName);
+    writeHostedRouteWrappers(targetDir, variant, version);
   }
   writeAndroidAppLinks(targetDir, variant);
 }

@@ -37,6 +37,7 @@ export async function refreshSchoolProfileAccess(profile: UserProfile) {
       academicPackageEntitlements: membership.academicPackageEntitlements,
       schoolLicenceStatus: membership.schoolLicenceStatus,
       schoolLicenceExpiresAt: membership.schoolLicenceExpiresAt,
+      createdCourses: profile.createdCourses ?? [],
     };
     await upsertProfile(updated);
     return updated;
@@ -72,6 +73,7 @@ export async function syncAdministrativeProfileForAccount(account: AppAccount) {
       academicPackageEntitlements: membership.academicPackageEntitlements,
       schoolLicenceStatus: membership.schoolLicenceStatus,
       schoolLicenceExpiresAt: membership.schoolLicenceExpiresAt,
+      createdCourses: existingSchoolProfile?.createdCourses ?? [],
       ...(membership.role === "school_admin" ? { administrativeRole: "school_admin" as const, administrativeAccountUid: account.uid, administrativeSchoolId: membership.schoolId } : {}),
     });
   }

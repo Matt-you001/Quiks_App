@@ -120,6 +120,7 @@ export default function ProfileEditorScreen() {
       language: form.language,
       role: form.role,
       quiksId: editingProfile?.quiksId ?? createQuiksId(form.name.trim(), form.role),
+      createdCourses: editingProfile?.createdCourses ?? [],
       ...(editingProfile?.schoolId ? {
         schoolId: editingProfile.schoolId,
         schoolMembershipId: editingProfile.schoolMembershipId,

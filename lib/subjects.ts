@@ -1,6 +1,7 @@
-import { appVariant } from "./app-variant";
+import { appVariant, variantConfigs } from "./app-variant";
+import type { AppVariant, VariantConfig } from "./app-variant";
 import { t } from "./i18n";
-import type { AppLanguage, Difficulty, Subject, SubjectTopic, TopicValidationResult } from "../types/app";
+import type { AppLanguage, Difficulty, Subject, SubjectTopic, TopicValidationResult, UserCreatedCourse, UserProfile } from "../types/app";
 
 const allGrades = [
   "Grade 1",
@@ -597,7 +598,7 @@ const allSubjects: Subject[] = [
     icon: "calculator",
     accent: ["#3A6B35", "#99C24D"],
     description: "Learn bookkeeping, financial statements, and accounting procedures.",
-    aiPromptHint: "Use introductory university accounting questions with journals, ledgers, statements, and business context.",
+    aiPromptHint: "Use secondary-school or introductory university accounting questions, matching the selected grade, with journals, ledgers, statements, calculations, and realistic business context.",
     topics: accountingTopics,
   },
   {
@@ -1537,11 +1538,11 @@ function localizeTopic(topic: SubjectTopic, language: AppLanguage): SubjectTopic
   };
 }
 
-function localizeSubject(subject: Subject, language: AppLanguage) {
+function localizeSubject(subject: Subject, language: AppLanguage, variant: VariantConfig = appVariant) {
   const localized = localizedSubjectCopy[language]?.[subject.id];
   return {
     ...subject,
-    name: appVariant.subjectNameOverrides?.[subject.id] ?? localized?.name ?? subject.name,
+    name: variant.subjectNameOverrides?.[subject.id] ?? localized?.name ?? subject.name,
     tagline: localized?.tagline ?? subject.tagline,
     description: localized?.description ?? subject.description,
     topics: subject.topics.map((topic) => localizeTopic(topic, language)),
@@ -1551,9 +1552,14 @@ function localizeSubject(subject: Subject, language: AppLanguage) {
 export const grades = allGrades.filter((grade) => appVariant.allowedGrades.includes(grade));
 
 export function getLocalizedSubjects(language: AppLanguage = "en"): Subject[] {
+  return getSubjectsForVariant(appVariant.id, language);
+}
+
+export function getSubjectsForVariant(variantId: AppVariant, language: AppLanguage = "en"): Subject[] {
+  const variant = variantConfigs[variantId];
   return allSubjects
-    .filter((subject) => appVariant.allowedSubjectIds.includes(subject.id))
-    .map((subject) => localizeSubject(subject, language));
+    .filter((subject) => variant.allowedSubjectIds.includes(subject.id))
+    .map((subject) => localizeSubject(subject, language, variant));
 }
 
 export const subjects: Subject[] = getLocalizedSubjects("en");
@@ -1563,12 +1569,36 @@ export const SCORE_THRESHOLD = 50;
 export const BASE_QUIZ_TIME_SECONDS = 120;
 export const TIME_INCREMENT_PER_LEVEL = 5;
 
-export function getSubjectById(id?: string | string[], language: AppLanguage = "en") {
+function createdCourseToSubject(course: UserCreatedCourse): Subject {
+  const normalizedName = course.name.trim();
+  return {
+    id: course.id,
+    name: normalizedName,
+    tagline: course.subtitle.trim() || "Personal course",
+    icon: course.icon || "book-education-outline",
+    accent: ["#335C81", "#5BC0BE"],
+    description: course.description.trim() || `A personal course created for focused study in ${normalizedName}.`,
+    aiPromptHint: `Treat ${normalizedName} as the learner's user-created course. Stay within this course description and the selected topic. Course description: ${course.description.trim() || normalizedName}. Match the selected grade and difficulty.`,
+    topics: course.topics.map((topic, index) => ({
+      id: `created-topic-${index + 1}-${topic.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50) || "topic"}`,
+      label: topic,
+      description: `Study ${topic} within ${normalizedName}.`,
+      keywords: [topic.toLowerCase()],
+    })),
+  };
+}
+
+export function getCreatedCourseSubjects(profile?: UserProfile | null): Subject[] {
+  return (profile?.createdCourses ?? []).map(createdCourseToSubject);
+}
+
+export function getSubjectById(id?: string | string[], language: AppLanguage = "en", profile?: UserProfile | null) {
   if (!id || Array.isArray(id)) {
     return undefined;
   }
 
-  return getLocalizedSubjects(language).find((subject) => subject.id === id);
+  return getLocalizedSubjects(language).find((subject) => subject.id === id)
+    ?? getCreatedCourseSubjects(profile).find((subject) => subject.id === id);
 }
 
 export function getSubjectDisplayName(

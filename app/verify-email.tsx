@@ -19,10 +19,13 @@ import {
 } from "../lib/auth-flow";
 import { logoutAccount } from "../lib/storage";
 import { palette, shadows } from "../lib/theme";
+import { rt } from "../lib/recent-i18n";
+import { useAppLanguage } from "../lib/use-app-language";
 
 type Action = "resend" | "check" | "change" | "logout";
 
 export default function VerifyEmailScreen() {
+  const language = useAppLanguage();
   const params = useLocalSearchParams<{
     redirect?: string;
     plan?: string;
@@ -66,7 +69,7 @@ export default function VerifyEmailScreen() {
     run("resend", async () => {
       const account = await resendEmailVerification();
       setEmail(account.email);
-      setFeedback({ message: "A new verification email was sent to " + account.email + ".", tone: "success" });
+      setFeedback({ message: rt(language, "verificationSent", { email: account.email }), tone: "success" });
     });
 
   const handleVerified = () =>
@@ -75,7 +78,7 @@ export default function VerifyEmailScreen() {
       setEmail(account.email);
       if (!account.emailVerified) {
         setFeedback({
-          message: "Firebase has not confirmed this email yet. Open the verification link, then try again.",
+          message: rt(language, "emailNotConfirmed"),
           tone: "error",
         });
         return;
@@ -93,7 +96,7 @@ export default function VerifyEmailScreen() {
     void run("change", async () => {
       const pendingEmail = await changeEmailWithVerification(newEmail);
       setFeedback({
-        message: "Firebase sent a confirmation link to " + pendingEmail + ". Open it, then choose I Have Verified.",
+        message: rt(language, "changeEmailSent", { email: pendingEmail }),
         tone: "success",
       });
       setNewEmail("");
@@ -111,32 +114,31 @@ export default function VerifyEmailScreen() {
     <AppBackground webContentWidth="narrow">
       <View style={styles.heroCard}>
         <Text style={styles.eyebrow}>{appVariant.appName}</Text>
-        <Text style={styles.title}>Verify Email</Text>
+        <Text style={styles.title}>{rt(language, "verifyEmail")}</Text>
         <Text style={styles.subtitle}>
-          Firebase sent a verification link to your email. Your account records, school invitation,
-          licence and protected features will remain unchanged until Firebase confirms the address.
+          {rt(language, "verificationExplanation")}
         </Text>
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.label}>Email address</Text>
-        <Text style={styles.email}>{email || "Loading..."}</Text>
+        <Text style={styles.label}>{rt(language, "emailAddress")}</Text>
+        <Text style={styles.email}>{email || rt(language, "loading")}</Text>
 
         {showChangeEmail ? (
           <>
-            <Text style={styles.label}>New email address</Text>
+            <Text style={styles.label}>{rt(language, "newEmailAddress")}</Text>
             <TextInput
               value={newEmail}
               onChangeText={setNewEmail}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="email-address"
-              placeholder="Enter your new email"
+              placeholder={rt(language, "enterNewEmail")}
               placeholderTextColor="#7E93A8"
               style={styles.input}
             />
             <Text style={styles.hint}>
-              Firebase will change the address only after you open the link sent to the new email.
+              {rt(language, "emailChangeHint")}
             </Text>
           </>
         ) : null}
@@ -150,16 +152,16 @@ export default function VerifyEmailScreen() {
         ) : null}
 
         <View style={styles.actions}>
-          <PrimaryButton label="I Have Verified" onPress={handleVerified} loading={busy === "check"} disabled={busy !== null && busy !== "check"} />
-          <PrimaryButton label="Resend" variant="secondary" onPress={handleResend} loading={busy === "resend"} disabled={busy !== null && busy !== "resend"} />
+          <PrimaryButton label={rt(language, "iHaveVerified")} onPress={handleVerified} loading={busy === "check"} disabled={busy !== null && busy !== "check"} />
+          <PrimaryButton label={rt(language, "resend")} variant="secondary" onPress={handleResend} loading={busy === "resend"} disabled={busy !== null && busy !== "resend"} />
           <PrimaryButton
-            label={showChangeEmail ? "Send Change Email Link" : "Change Email"}
+            label={showChangeEmail ? rt(language, "sendChangeEmailLink") : rt(language, "changeEmail")}
             variant="secondary"
             onPress={handleChangeEmail}
             loading={busy === "change"}
             disabled={(showChangeEmail && !newEmail.trim()) || (busy !== null && busy !== "change")}
           />
-          <PrimaryButton label="Log Out" variant="ghost" onPress={handleLogout} loading={busy === "logout"} disabled={busy !== null && busy !== "logout"} />
+          <PrimaryButton label={rt(language, "logOut")} variant="ghost" onPress={handleLogout} loading={busy === "logout"} disabled={busy !== null && busy !== "logout"} />
         </View>
       </View>
     </AppBackground>

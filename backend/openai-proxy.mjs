@@ -6,6 +6,7 @@ import {
   manageTeacherSchoolClass,
   createLessonNote,
   createClassroomActivity,
+  createManualClassroomResults,
   createClassroom,
   deleteClassroom,
   deleteClassroomActivity,
@@ -29,6 +30,7 @@ import {
   recordActivitySecurityEvent,
   gradeActivitySubmission,
   publishActivityResultsToSchool,
+  publishApprovedClassroomActivity,
   submitActivity,
   sendClassChatMessage,
   updateClassroomActivity,
@@ -37,6 +39,14 @@ import {
   upsertClassroomProfile,
 } from "./classroom-store.mjs";
 import { getOfflineExamPackageDiagnostics } from "./offline-exam-packages.mjs";
+import {
+  championshipEliminationCount,
+  championshipRoundSettings,
+  orderChampionshipStandings,
+  PUBLIC_CHAMPIONSHIP_ENTRY_CUTOFF_MS,
+  PUBLIC_CHAMPIONSHIP_ENTRY_WINDOW_MS,
+  publicChampionshipEntryState,
+} from "./competition-championship.mjs";
 import { getFirebaseAuthDiagnostics, verifyFirebaseRequest } from "./firebase-auth.mjs";
 import {
   getPastQuestionGenerationContext,
@@ -85,9 +95,10 @@ import {
 
 const port = Number(process.env.PORT || 8787);
 const openAiApiKey = process.env.OPENAI_API_KEY;
-const openAiModel = process.env.OPENAI_MODEL || "gpt-4.1-mini";
+const openAiModel = process.env.OPENAI_MODEL || "gpt-6-luna";
+const openAiReasoningEffort = String(process.env.OPENAI_REASONING_EFFORT || "low").trim() || "low";
 const openAiQuestionModel = process.env.OPENAI_QUESTION_MODEL || openAiModel;
-const openAiQuestionReasoningEffort = String(process.env.OPENAI_QUESTION_REASONING_EFFORT || "").trim() || undefined;
+const openAiQuestionReasoningEffort = String(process.env.OPENAI_QUESTION_REASONING_EFFORT || openAiReasoningEffort).trim() || "low";
 const openAiImageModel = String(process.env.OPENAI_IMAGE_MODEL || "").trim();
 const openAiVerifierModel = process.env.OPENAI_VERIFIER_MODEL || "gpt-5.6-terra";
 const openAiVerifierReasoningEffort = process.env.OPENAI_VERIFIER_REASONING_EFFORT || "medium";
@@ -553,9 +564,24 @@ function buildQuestionPromptLines(body) {
     `Difficulty rigour guidance: ${describeDifficultyRigour(body)}`,
     ...(body.lessonNoteContent
       ? [
-          "Source rule: Every question must be answerable directly from the supplied lesson note. Do not test facts or topics outside it.",
-          `Source lesson note title: ${body.lessonNoteTitle ?? "Lesson note"}`,
+          body.lessonNoteQuestionSource === "outside_note"
+            ? "Source rule: Use the supplied lesson note or notes to identify the exact subjects, topics and academic level. You may add accurate questions not stated in the notes, but every added question must remain strictly within those selected subjects and topics. Do not introduce unrelated topics."
+            : "Source rule: Every question must be answerable directly from the supplied lesson note or notes. Do not test facts or topics outside them.",
+          `Source lesson note title(s): ${body.lessonNoteTitle ?? "Lesson note"}`,
           `Source lesson note content:\n${String(body.lessonNoteContent).slice(0, 30000)}`,
+        ]
+      : []),
+    ...(body.referenceMaterial
+      ? [
+          "Shared-reference rule: Every generated question must be answerable from the supplied reference material. Do not introduce facts that are not present unless the question explicitly asks for a justified inference.",
+          `Reference title: ${String(body.referenceMaterial.title ?? "Reference material").slice(0, 300)}`,
+          `Reference instructions: ${String(body.referenceMaterial.instructions ?? "Use this material to answer the linked questions.").slice(0, 1000)}`,
+          ...(body.referenceMaterial.content
+            ? [`Reference content:\n${String(body.referenceMaterial.content).slice(0, 30000)}`]
+            : ["The reference is an uploaded image. Generate only questions that can be supported by its teacher-supplied title, instructions and alternative text."]),
+          ...(body.referenceMaterial.image?.altText
+            ? [`Reference image description: ${String(body.referenceMaterial.image.altText).slice(0, 2000)}`]
+            : []),
         ]
       : []),
     describeGeneralCoverage(body) ?? "",
@@ -718,7 +744,7 @@ async function createOpenAiResponse({
   instructions,
   input,
   model = openAiModel,
-  reasoningEffort,
+  reasoningEffort = openAiReasoningEffort,
 }) {
   if (!openAiApiKey) {
     throw new Error("OPENAI_API_KEY is not configured on the backend.");
@@ -1159,7 +1185,9 @@ async function verifyGeneratedQuestions(questions, body) {
       "Set correctOptionIndex to -1 if the question is unsound, outdated, underspecified, has no correct option, or has multiple defensible answers.",
       "Use high confidence only when the answer is clearly established and appropriate for the supplied learner stage and curriculum.",
       "Mark explanationAccurate false if the explanation contains a factual, mathematical, logical, or terminology error, even when its final option is correct.",
-      "When a lessonNoteSource is supplied, reject any candidate whose answer cannot be supported directly by that source.",
+      "When lessonNoteSourceRule is note_only, reject any candidate whose answer cannot be supported directly by the selected lesson-note sources.",
+      "When lessonNoteSourceRule is outside_note, outside knowledge is permitted, but reject candidates outside the selected notes' stated subjects or topics.",
+      "When a sharedReferenceSource or reference image is supplied, reject any candidate whose answer cannot be supported directly by that reference.",
       "Return one result for every candidateIndex and do not omit difficult candidates.",
     ].join(" "),
     input: [
@@ -1178,10 +1206,22 @@ async function verifyGeneratedQuestions(questions, body) {
                 preferredCurriculum: body.profile?.preferredCurriculum ?? "Not specified",
                 learnerLanguage: body.learnerLanguageLabel ?? "English",
                 lessonNoteSource: body.lessonNoteContent ? String(body.lessonNoteContent).slice(0, 30000) : undefined,
+                lessonNoteSourceRule: body.lessonNoteContent ? (body.lessonNoteQuestionSource === "outside_note" ? "outside_note" : "note_only") : undefined,
+                sharedReferenceSource: body.referenceMaterial ? {
+                  title: String(body.referenceMaterial.title ?? "Reference material").slice(0, 300),
+                  instructions: String(body.referenceMaterial.instructions ?? "").slice(0, 2000),
+                  content: body.referenceMaterial.content ? String(body.referenceMaterial.content).slice(0, 30000) : undefined,
+                  hasImage: Boolean(body.referenceMaterial.image?.dataBase64),
+                } : undefined,
               },
               candidates,
             }),
           },
+          ...(body.referenceMaterial?.image?.dataBase64 ? [{
+            type: "input_image",
+            image_url: `data:${body.referenceMaterial.image.mimeType};base64,${body.referenceMaterial.image.dataBase64}`,
+            detail: "high",
+          }] : []),
         ],
       },
     ],
@@ -1234,6 +1274,26 @@ function buildPlanSchema() {
   };
 }
 
+const createdCourseIcons = [
+  "book-education-outline", "calculator-variant-outline", "flask-outline", "laptop", "scale-balance",
+  "chart-line", "cog-outline", "earth", "account-group-outline", "palette-outline", "music-note-outline",
+  "stethoscope", "leaf-circle-outline", "bank-outline", "briefcase-outline",
+];
+
+function buildCreatedCourseMetadataSchema() {
+  return {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      subtitle: { type: "string" },
+      description: { type: "string" },
+      topics: { type: "array", minItems: 4, maxItems: 10, items: { type: "string" } },
+      icon: { type: "string", enum: createdCourseIcons },
+    },
+    required: ["subtitle", "description", "topics", "icon"],
+  };
+}
+
 function buildCompetitionKey(body) {
   return [
     body.appVariant ?? "children",
@@ -1248,7 +1308,7 @@ function buildCompetitionKey(body) {
 
 function buildCompetitionPayload(match, playerId) {
   const opponent = match.players.find((player) => player.playerId !== playerId) ?? match.players[1] ?? match.players[0];
-  return {
+  return withChampionshipMetadata(match, playerId, {
     competitionId: match.id,
     opponentName:
       match.mode === "group"
@@ -1257,12 +1317,41 @@ function buildCompetitionPayload(match, playerId) {
     opponentId: opponent?.playerId,
     mode: match.mode ?? "head_to_head",
     participantCount: match.players.length,
+    level: match.level,
+    difficulty: match.difficulty,
     questions: match.questions,
     chats: match.chats ?? [],
     startAt: match.startAt,
     endAt: match.endAt,
     liveProgress: Object.values(match.liveProgress ?? {}),
     standings: buildCompetitionStandings(match),
+  });
+}
+
+function withChampionshipMetadata(match, playerId, payload) {
+  if (!match.groupCompetitionId) return payload;
+  const group = groupCompetitions.get(match.groupCompetitionId);
+  if (!group) return payload;
+  const participant = group.participants.find((entry) => entry.playerId === playerId);
+  return {
+    ...payload,
+    groupCompetitionId: group.id,
+    groupCompetitionCode: group.code,
+    groupCompetitionFormat: group.format,
+    championshipRound: match.roundNumber ?? group.currentRound ?? 1,
+    championshipStatus:
+      group.format !== "championship"
+        ? undefined
+        : group.status === "completed"
+          ? "completed"
+          : group.status === "between_rounds"
+            ? "between_rounds"
+            : "round_active",
+    championshipEliminated: Boolean(participant?.eliminated),
+    championshipAdvanced: group.format === "championship" && !participant?.eliminated && group.status !== "completed",
+    championshipWinnerId: group.winnerId,
+    championshipWinnerName: group.winnerName,
+    championshipNextRoundStartAt: group.nextRoundStartAt,
   };
 }
 
@@ -1285,11 +1374,22 @@ function buildGroupCompetitionSummary(group) {
     startAt: group.startAt,
     endAt: group.endAt,
     participantCount: group.participants.length,
+    format: group.format ?? "one_off",
+    eliminationMode: group.eliminationMode,
+    minimumParticipants: group.format === "championship" ? 3 : 2,
+    currentRound: group.currentRound ?? 1,
+    activeParticipantCount: group.participants.filter((participant) => !participant.eliminated).length,
+    nextRoundStartAt: group.nextRoundStartAt,
+    winnerId: group.winnerId,
+    winnerName: group.winnerName,
+    publicAccess: Boolean(group.publicAccess),
     participants: group.participants.map((participant) => ({
       playerId: participant.playerId,
       playerName: participant.playerName,
       joinedAt: participant.joinedAt,
       creator: participant.playerId === group.creatorId,
+      eliminated: Boolean(participant.eliminated),
+      eliminatedRound: participant.eliminatedRound,
     })),
   };
 }
@@ -1319,7 +1419,10 @@ function findGroupCompetition(body) {
   return groupId ? groupCompetitions.get(groupId) : undefined;
 }
 
-function buildChallengeSummary(challenge) {
+function buildChallengeSummary(challenge, viewerId) {
+  const group = challenge.groupCompetitionId ? groupCompetitions.get(challenge.groupCompetitionId) : null;
+  const interestedParticipants = challenge.interestedParticipants ?? [];
+  const enteredParticipants = group?.participants ?? [];
   return {
     challengeId: challenge.id,
     status: challenge.status ?? "open",
@@ -1334,6 +1437,25 @@ function buildChallengeSummary(challenge) {
     creatorId: challenge.creatorId,
     creatorName: challenge.creatorName,
     createdAt: challenge.createdAt,
+    format: challenge.format ?? "head_to_head",
+    startAt: challenge.startAt,
+    entryOpensAt: challenge.startAt ? challenge.startAt - PUBLIC_CHAMPIONSHIP_ENTRY_WINDOW_MS : undefined,
+    entryClosesAt: challenge.startAt ? challenge.startAt - PUBLIC_CHAMPIONSHIP_ENTRY_CUTOFF_MS : undefined,
+    entryState: challenge.startAt ? publicChampionshipEntryState(challenge.startAt) : undefined,
+    eliminationMode: challenge.eliminationMode,
+    interestedCount: interestedParticipants.length,
+    entrantCount: enteredParticipants.length,
+    userInterested: viewerId ? interestedParticipants.some((participant) => participant.playerId === viewerId) : undefined,
+    userEntered: viewerId ? enteredParticipants.some((participant) => participant.playerId === viewerId) : undefined,
+    enteredParticipants: enteredParticipants.map((participant) => ({
+      playerId: participant.playerId,
+      playerName: participant.playerName,
+      joinedAt: participant.joinedAt,
+      creator: participant.playerId === challenge.creatorId,
+      eliminated: Boolean(participant.eliminated),
+      eliminatedRound: participant.eliminatedRound,
+    })),
+    groupCompetitionId: challenge.groupCompetitionId,
     acceptedById: challenge.acceptedById,
     acceptedByName: challenge.acceptedByName,
     creatorNotification: challenge.creatorNotification,
@@ -1494,6 +1616,38 @@ async function notifyChallengeAccepterDeclined(challenge) {
   }
 
   return true;
+}
+
+async function notifyPublicChampionshipPlayer(challenge, participant) {
+  challenge.startNotificationPlayerIds ??= new Set();
+  if (challenge.startNotificationPlayerIds.has(participant.playerId)) return false;
+  const { registration } = getPushRegistrationSnapshot(participant.playerId);
+  if (!registration?.token) return false;
+  challenge.startNotificationPlayerIds.add(participant.playerId);
+
+  try {
+    await sendExpoPushNotification({
+      to: registration.token,
+      title: "Championship starts in 1 minute",
+      body: `${challenge.subjectName} Championship starts in one minute. Open Quiks and select Enter to join the lobby.`,
+      data: {
+        route: "/competition",
+        challengeId: challenge.id,
+        notificationType: "championship_entry_open",
+      },
+    });
+    return true;
+  } catch {
+    challenge.startNotificationPlayerIds.delete(participant.playerId);
+    return false;
+  }
+}
+
+async function notifyPublicChampionshipStarting(challenge) {
+  if (challenge.format !== "championship") return;
+  await Promise.all((challenge.interestedParticipants ?? []).map((participant) =>
+    notifyPublicChampionshipPlayer(challenge, participant)
+  ));
 }
 
 function resolveSubmissionFromSnapshot(match, playerId) {
@@ -1702,7 +1856,11 @@ async function generateWrittenQuestionSet(body) {
           ...buildQuestionPromptLines({ ...body, mode: "quiz" }),
           `Generate exactly ${requestedCount} distinct written-answer questions for teacher review.`,
         ].join("\n"),
-      }],
+      }, ...(body.referenceMaterial?.image?.dataBase64 ? [{
+        type: "input_image",
+        image_url: `data:${body.referenceMaterial.image.mimeType};base64,${body.referenceMaterial.image.dataBase64}`,
+        detail: "high",
+      }] : [])],
     }],
   });
   const seen = new Set();
@@ -1767,6 +1925,11 @@ async function generateQuestionSet(body) {
               `Generate ${candidateCount} distinct candidates so uncertain or ambiguous items can be rejected before learners see them.`,
             ].join("\n"),
           },
+          ...(body.referenceMaterial?.image?.dataBase64 ? [{
+            type: "input_image",
+            image_url: `data:${body.referenceMaterial.image.mimeType};base64,${body.referenceMaterial.image.dataBase64}`,
+            detail: "high",
+          }] : []),
         ],
       },
     ],
@@ -2211,6 +2374,45 @@ async function handlePlan(body, response) {
   sendJson(response, 200, { plan: data.plan });
 }
 
+async function handleCreatedCourseMetadata(body, response) {
+  const title = String(body.title ?? "").trim().slice(0, 100);
+  const suppliedSubtitle = String(body.subtitle ?? "").trim().slice(0, 160);
+  if (!body.profile?.id || !title) {
+    sendJson(response, 400, { error: "Profile and course title are required." });
+    return;
+  }
+  if (body.appVariant !== "uni") {
+    sendJson(response, 403, { error: "Personal course creation is available in Quiks Advance." });
+    return;
+  }
+  const data = await createOpenAiResponse({
+    schemaName: "created_course_metadata",
+    schema: buildCreatedCourseMetadataSchema(),
+    model: openAiModel,
+    instructions: [
+      "Design concise catalogue metadata for a user-created tertiary or professional course.",
+      "The subtitle must name the course's major branches or areas in a short comma-separated phrase.",
+      "If the user supplied a subtitle, preserve its intended branches while improving clarity.",
+      "Return 4 to 10 academically credible branch or topic names, one concise description, and the most suitable icon from the allowed list.",
+      "Do not invent an unrelated discipline and do not include qualifications or promises.",
+    ].join(" "),
+    input: [{ role: "user", content: [{ type: "input_text", text: [
+      `Course title: ${title}`,
+      `Optional subtitle or branches: ${suppliedSubtitle || "Not supplied; derive the major branches from the title."}`,
+      `Learner target: ${body.profile.targetExam || "Personal advanced study"}`,
+      `Preferred curriculum: ${body.profile.preferredCurriculum || "Not specified"}`,
+      `Language: ${body.learnerLanguageLabel || "English"}`,
+      `Write all learner-facing text in ${body.learnerLanguageLabel || "English"}.`,
+    ].join("\n") }] }],
+  });
+  sendJson(response, 200, {
+    subtitle: String(data.subtitle).trim().slice(0, 160),
+    description: String(data.description).trim().slice(0, 500),
+    topics: Array.from(new Set(data.topics.map((topic) => String(topic).trim()).filter(Boolean))).slice(0, 10),
+    icon: createdCourseIcons.includes(data.icon) ? data.icon : "book-education-outline",
+  });
+}
+
 async function handleBreather(body, response) {
   const focusLabel =
     body.focusMode === "topic"
@@ -2478,10 +2680,15 @@ async function handleCompetitionStatus(body, response) {
     return;
   }
 
-  const matchId = competitionMatchByPlayer.get(playerId);
+  const requestedMatch = body.competitionId ? competitionMatches.get(body.competitionId) : null;
+  const matchId = requestedMatch?.players.some((player) => player.playerId === playerId)
+    ? requestedMatch.id
+    : competitionMatchByPlayer.get(playerId);
   if (matchId) {
     const match = competitionMatches.get(matchId);
     if (match) {
+      const group = match.groupCompetitionId ? groupCompetitions.get(match.groupCompetitionId) : null;
+      if (group) await advanceChampionship(group, match);
       const outcome = getCompetitionOutcome(match, playerId);
       sendJson(response, 200, {
         status: outcome.status === "completed" ? "completed" : "matched",
@@ -2497,6 +2704,7 @@ async function handleCompetitionStatus(body, response) {
         mode: outcome.mode,
         playerPosition: outcome.playerPosition,
         standings: outcome.standings,
+        ...withChampionshipMetadata(match, playerId, {}),
       });
       return;
     }
@@ -2551,7 +2759,9 @@ async function handleCompetitionSubmit(body, response) {
     };
   }
 
-  const payload = getCompetitionOutcome(match, body.playerId);
+  const group = match.groupCompetitionId ? groupCompetitions.get(match.groupCompetitionId) : null;
+  if (group) await advanceChampionship(group, match);
+  const payload = withChampionshipMetadata(match, body.playerId, getCompetitionOutcome(match, body.playerId));
   sendJson(response, 200, payload);
 }
 
@@ -2585,17 +2795,8 @@ async function handleCompetitionProgress(body, response) {
   sendJson(response, 200, { ok: true, competition: buildCompetitionPayload(match, body.playerId) });
 }
 
-function startGroupCompetition(group) {
-  if (group.competitionId) {
-    return competitionMatches.get(group.competitionId);
-  }
-
-  if (group.participants.length < 2) {
-    group.status = "cancelled_insufficient_players";
-    return null;
-  }
-
-  const players = group.participants.map((participant) => ({
+function createGroupRoundMatch(group, participants, questions, roundNumber, startAt, roundSettings) {
+  const players = participants.map((participant) => ({
     playerId: participant.playerId,
     name: participant.playerName,
     schoolName: participant.schoolName || undefined,
@@ -2617,41 +2818,168 @@ function startGroupCompetition(group) {
     id: randomUUID(),
     mode: "group",
     groupCompetitionId: group.id,
+    roundNumber,
+    isChampionshipFinal: group.format === "championship" && players.length === 2,
     subjectId: group.subjectId,
     grade: group.grade,
-    level: group.level,
-    difficulty: group.difficulty,
+    level: roundSettings.level,
+    difficulty: roundSettings.difficulty,
     focusMode: group.focusMode,
     topicId: group.topicId,
     topicLabel: group.topicLabel,
-    questions: group.questions,
+    questions,
     players,
     chats: [],
     liveProgress,
     submissions: {},
     createdAt: Date.now(),
-    startAt: group.startAt,
-    endAt: group.endAt,
+    startAt,
+    endAt: startAt + group.durationSeconds * 1000,
   };
 
   competitionMatches.set(match.id, match);
   for (const player of players) {
     competitionMatchByPlayer.set(player.playerId, match.id);
   }
-  group.status = "started";
-  group.competitionId = match.id;
   return match;
 }
 
-function refreshGroupCompetitionState(group) {
-  if (group.status === "started" || group.status === "cancelled_insufficient_players") {
-    return group.competitionId ? competitionMatches.get(group.competitionId) : null;
-  }
-  if (Date.now() < group.startAt) {
+function startGroupCompetition(group) {
+  if (group.competitionId) return competitionMatches.get(group.competitionId);
+  const minimumParticipants = group.format === "championship" ? 3 : 2;
+  if (group.participants.length < minimumParticipants) {
+    group.status = "cancelled_insufficient_players";
     return null;
   }
-  group.status = "starting";
-  return startGroupCompetition(group);
+
+  const roundSettings = championshipRoundSettings(group.level, group.difficulty, 1);
+  const match = createGroupRoundMatch(group, group.participants, group.questions, 1, group.startAt, roundSettings);
+  group.status = "started";
+  group.currentRound = 1;
+  group.competitionId = match.id;
+  group.endAt = match.endAt;
+  return match;
+}
+
+function competitionRoundIsComplete(match) {
+  ensureCompetitionResolved(match);
+  return Object.keys(match.submissions ?? {}).length >= match.players.length;
+}
+
+async function advanceChampionship(group, completedMatch) {
+  if (group.format !== "championship" || completedMatch.roundFinalized || completedMatch.roundFinalizing) return;
+  if (!competitionRoundIsComplete(completedMatch)) return;
+  completedMatch.roundFinalizing = true;
+  try {
+    const standings = orderChampionshipStandings(buildCompetitionStandings(completedMatch).map((standing) => ({
+      ...standing,
+      submittedAt: completedMatch.submissions?.[standing.playerId]?.submittedAt,
+    })));
+    const roundNumber = completedMatch.roundNumber ?? group.currentRound ?? 1;
+
+    if (completedMatch.isChampionshipFinal) {
+      const winner = standings[0];
+      group.roundHistory.push({ roundNumber, matchId: completedMatch.id, standings, eliminatedPlayerIds: [] });
+      group.status = "completed";
+      group.nextRoundStartAt = undefined;
+      group.winnerId = winner?.playerId;
+      group.winnerName = winner?.playerName;
+      completedMatch.roundFinalized = true;
+      return;
+    }
+
+    const eliminationCount = championshipEliminationCount(group.eliminationMode, roundNumber, standings.length);
+    const eliminated = standings.slice(Math.max(0, standings.length - eliminationCount));
+    const eliminatedIds = new Set(eliminated.map((standing) => standing.playerId));
+    const advancingParticipants = group.participants.filter((participant) =>
+      !participant.eliminated && !eliminatedIds.has(participant.playerId)
+    );
+    const nextRound = roundNumber + 1;
+    const nextSettings = championshipRoundSettings(group.level, group.difficulty, nextRound);
+    const priorPrompts = group.roundHistory
+      .flatMap((round) => round.questionPrompts ?? [])
+      .concat(completedMatch.questions.map((question) => question.prompt));
+    const nextQuestions = await generateQuestionSet({
+      ...group.body,
+      level: nextSettings.level,
+      difficulty: nextSettings.difficulty,
+      recentQuestionPrompts: priorPrompts,
+    });
+    const nextStartAt = Date.now() + 30_000;
+    const nextMatch = createGroupRoundMatch(
+      group,
+      advancingParticipants,
+      nextQuestions,
+      nextRound,
+      nextStartAt,
+      nextSettings
+    );
+
+    for (const participant of group.participants) {
+      if (eliminatedIds.has(participant.playerId)) {
+        participant.eliminated = true;
+        participant.eliminatedRound = roundNumber;
+      }
+    }
+    group.roundHistory.push({
+      roundNumber,
+      matchId: completedMatch.id,
+      standings,
+      eliminatedPlayerIds: [...eliminatedIds],
+      questionPrompts: completedMatch.questions.map((question) => question.prompt),
+    });
+    group.currentRound = nextRound;
+    group.status = "between_rounds";
+    group.nextRoundStartAt = nextStartAt;
+    group.competitionId = nextMatch.id;
+    group.endAt = nextMatch.endAt;
+    completedMatch.roundFinalized = true;
+  } finally {
+    completedMatch.roundFinalizing = false;
+  }
+}
+
+async function refreshGroupCompetitionState(group) {
+  if (group.status === "cancelled_insufficient_players" || group.status === "completed") {
+    return group.competitionId ? competitionMatches.get(group.competitionId) : null;
+  }
+  if (group.status === "scheduled") {
+    if (Date.now() < group.startAt) return null;
+    group.status = "starting";
+    return startGroupCompetition(group);
+  }
+
+  let match = group.competitionId ? competitionMatches.get(group.competitionId) : null;
+  if (group.status === "started" && match) {
+    await advanceChampionship(group, match);
+    match = group.competitionId ? competitionMatches.get(group.competitionId) : match;
+  }
+  if (group.status === "between_rounds" && match && Date.now() >= match.startAt) {
+    group.status = "started";
+    group.nextRoundStartAt = undefined;
+  }
+  return match;
+}
+
+async function refreshPublicChampionshipChallenge(challenge) {
+  if (challenge.format !== "championship") return null;
+  const group = groupCompetitions.get(challenge.groupCompetitionId);
+  if (!group) return null;
+  if (Date.now() >= challenge.startAt - PUBLIC_CHAMPIONSHIP_ENTRY_WINDOW_MS) {
+    await notifyPublicChampionshipStarting(challenge);
+  }
+  const match = await refreshGroupCompetitionState(group);
+  challenge.status =
+    group.status === "cancelled_insufficient_players"
+      ? "cancelled_insufficient_players"
+      : group.status === "completed"
+        ? "completed"
+        : group.status === "started" || group.status === "between_rounds"
+          ? "started"
+          : publicChampionshipEntryState(challenge.startAt) === "open"
+            ? "entry_open"
+            : "scheduled";
+  return match;
 }
 
 async function handleGroupCompetitionCreate(body, response) {
@@ -2673,6 +3001,10 @@ async function handleGroupCompetitionCreate(body, response) {
   }
 
   const durationSeconds = Math.max(30, Number(body.durationSeconds ?? 120));
+  const format = body.format === "championship" ? "championship" : "one_off";
+  const eliminationMode = ["single", "double", "staggered"].includes(body.eliminationMode)
+    ? body.eliminationMode
+    : "single";
   const questions = await generateQuestionSet(body);
   const group = {
     id: randomUUID(),
@@ -2690,10 +3022,14 @@ async function handleGroupCompetitionCreate(body, response) {
     topicLabel: body.topicLabel,
     questions,
     body,
+    format,
+    eliminationMode: format === "championship" ? eliminationMode : undefined,
     durationSeconds,
     createdAt: now,
     startAt: requestedStartAt,
     endAt: requestedStartAt + durationSeconds * 1000,
+    currentRound: 1,
+    roundHistory: [],
     participants: [
       {
         playerId: profile.id,
@@ -2719,13 +3055,19 @@ async function handleGroupCompetitionJoin(body, response) {
     sendJson(response, 404, { error: "Group competition code was not found." });
     return;
   }
+  if (group.publicAccess) {
+    sendJson(response, 400, { error: "Use Join Championship and the timed Enter button for this public Championship." });
+    return;
+  }
 
-  refreshGroupCompetitionState(group);
+  await refreshGroupCompetitionState(group);
   if (group.status !== "scheduled") {
     sendJson(response, 400, {
       error:
         group.status === "cancelled_insufficient_players"
-          ? "This group competition was cancelled because too few people joined."
+          ? group.format === "championship"
+            ? "This Championship was cancelled because fewer than three competitors joined."
+            : "This group competition was cancelled because fewer than two competitors joined."
           : "This group competition has already started.",
       status: group.status,
       groupCompetition: buildGroupCompetitionSummary(group),
@@ -2760,11 +3102,12 @@ async function handleGroupCompetitionStatus(body, response) {
     return;
   }
 
-  const match = refreshGroupCompetitionState(group);
+  const match = await refreshGroupCompetitionState(group);
+  const playerIsInCurrentRound = match?.players.some((player) => player.playerId === body.playerId);
   sendJson(response, 200, {
     status: group.status,
     groupCompetition: buildGroupCompetitionSummary(group),
-    competition: match ? buildCompetitionPayload(match, body.playerId) : undefined,
+    competition: match && playerIsInCurrentRound ? buildCompetitionPayload(match, body.playerId) : undefined,
   });
 }
 
@@ -2775,9 +3118,27 @@ async function handleChallengeCreate(body, response) {
     return;
   }
 
+  const format = body.format === "championship" ? "championship" : "head_to_head";
+  const now = Date.now();
+  const requestedStartAt = Number(body.startAt);
+  if (format === "championship") {
+    if (!Number.isFinite(requestedStartAt) || requestedStartAt < now + 90_000) {
+      sendJson(response, 400, { error: "A public Championship must be scheduled at least 90 seconds from now." });
+      return;
+    }
+    if (requestedStartAt > now + 30 * 24 * 60 * 60 * 1000) {
+      sendJson(response, 400, { error: "A public Championship cannot be scheduled more than 30 days away." });
+      return;
+    }
+  }
+
+  const eliminationMode = ["single", "double", "staggered"].includes(body.eliminationMode)
+    ? body.eliminationMode
+    : "single";
   const challenge = {
     id: randomUUID(),
-    status: "open",
+    status: format === "championship" ? "scheduled" : "open",
+    format,
     creatorId: profile.id,
     creatorName: profile.name ?? "Learner",
     creatorSchoolName: profile.schoolName || undefined,
@@ -2791,7 +3152,10 @@ async function handleChallengeCreate(body, response) {
     topicLabel: body.topicLabel,
     body,
     durationSeconds: Math.max(30, Number(body.durationSeconds ?? 120)),
-    createdAt: Date.now(),
+    createdAt: now,
+    startAt: format === "championship" ? requestedStartAt : undefined,
+    eliminationMode: format === "championship" ? eliminationMode : undefined,
+    interestedParticipants: [],
   };
 
   const creatorRegistration = getPushRegistrationSnapshot(profile.id);
@@ -2805,17 +3169,65 @@ async function handleChallengeCreate(body, response) {
     lastStatus: "pending",
   };
 
+  if (format === "championship") {
+    const questions = await generateQuestionSet(body);
+    const group = {
+      id: randomUUID(),
+      code: createGroupCompetitionCode(),
+      publicAccess: true,
+      status: "scheduled",
+      creatorId: profile.id,
+      creatorName: profile.name ?? "Learner",
+      subjectId: body.subject.id,
+      subjectName: body.subject.name,
+      grade: body.grade,
+      level: body.level,
+      difficulty: body.difficulty ?? "Beginner",
+      focusMode: body.focusMode ?? "general",
+      topicId: body.topicId,
+      topicLabel: body.topicLabel,
+      questions,
+      body,
+      format: "championship",
+      eliminationMode,
+      durationSeconds: Math.max(30, Number(body.durationSeconds ?? 120)),
+      createdAt: now,
+      startAt: requestedStartAt,
+      endAt: requestedStartAt + Math.max(30, Number(body.durationSeconds ?? 120)) * 1000,
+      currentRound: 1,
+      roundHistory: [],
+      participants: [],
+    };
+    challenge.groupCompetitionId = group.id;
+    groupCompetitions.set(group.id, group);
+    groupCompetitionByCode.set(group.code, group.id);
+    const notificationDelay = Math.max(0, requestedStartAt - PUBLIC_CHAMPIONSHIP_ENTRY_WINDOW_MS - Date.now());
+    const notificationTimer = setTimeout(() => {
+      void notifyPublicChampionshipStarting(challenge);
+    }, notificationDelay);
+    notificationTimer.unref?.();
+  }
+
   competitionChallenges.set(challenge.id, challenge);
-  sendJson(response, 200, { status: "open", challenge: buildChallengeSummary(challenge) });
+  sendJson(response, 200, { status: challenge.status, challenge: buildChallengeSummary(challenge, profile.id) });
 }
 
 async function handleChallengeList(body, response) {
+  for (const challenge of competitionChallenges.values()) {
+    if (challenge.format === "championship") await refreshPublicChampionshipChallenge(challenge);
+  }
   const challenges = Array.from(competitionChallenges.values())
-    .filter((challenge) => challenge.status === "open")
+    .filter((challenge) => challenge.format === "championship" || challenge.status === "open")
+    .filter((challenge) => !["completed", "cancelled_insufficient_players"].includes(challenge.status))
+    .filter((challenge) => {
+      if (challenge.status !== "started") return true;
+      const group = groupCompetitions.get(challenge.groupCompetitionId);
+      return Boolean(group?.participants.some((participant) => participant.playerId === body.playerId));
+    })
     .filter((challenge) => !body.subjectId || challenge.subjectId === body.subjectId)
-    .filter((challenge) => challenge.creatorId !== body.playerId)
+    .filter((challenge) => challenge.format === "championship" || challenge.creatorId !== body.playerId)
     .sort((left, right) => right.createdAt - left.createdAt)
-    .map(buildChallengeSummary);
+    .map((challenge) => buildChallengeSummary(challenge, body.playerId));
 
   sendJson(response, 200, { challenges });
 }
@@ -2824,6 +3236,10 @@ async function handleChallengeAccept(body, response) {
   const challenge = competitionChallenges.get(body.challengeId);
   if (!challenge || challenge.status !== "open") {
     sendJson(response, 404, { error: "Challenge is no longer available." });
+    return;
+  }
+  if (challenge.format === "championship") {
+    sendJson(response, 400, { error: "Use Join Championship for this competition." });
     return;
   }
 
@@ -2847,6 +3263,88 @@ async function handleChallengeAccept(body, response) {
   sendJson(response, 200, {
     status: "awaiting_creator_confirmation",
     challenge: buildChallengeSummary(challenge),
+  });
+}
+
+async function handleChampionshipInterest(body, response) {
+  const challenge = competitionChallenges.get(body.challengeId);
+  if (!challenge || challenge.format !== "championship") {
+    sendJson(response, 404, { error: "Championship not found." });
+    return;
+  }
+  if (!body.playerId || !body.profile?.id || body.playerId !== body.profile.id) {
+    sendJson(response, 400, { error: "Player identity mismatch." });
+    return;
+  }
+  await refreshPublicChampionshipChallenge(challenge);
+  if (publicChampionshipEntryState(challenge.startAt) === "closed") {
+    sendJson(response, 400, { error: "Registration for this Championship has closed." });
+    return;
+  }
+  const existing = challenge.interestedParticipants.find((participant) => participant.playerId === body.playerId);
+  if (!existing) {
+    challenge.interestedParticipants.push({
+      playerId: body.playerId,
+      playerName: body.profile.name ?? "Learner",
+      schoolName: body.profile.schoolName || undefined,
+      joinedAt: Date.now(),
+    });
+  }
+  if (publicChampionshipEntryState(challenge.startAt) === "open") {
+    await notifyPublicChampionshipPlayer(challenge, existing ?? challenge.interestedParticipants.at(-1));
+  }
+  sendJson(response, 200, {
+    status: challenge.status,
+    challenge: buildChallengeSummary(challenge, body.playerId),
+  });
+}
+
+async function handleChampionshipEnter(body, response) {
+  const challenge = competitionChallenges.get(body.challengeId);
+  if (!challenge || challenge.format !== "championship") {
+    sendJson(response, 404, { error: "Championship not found." });
+    return;
+  }
+  if (!body.playerId || !body.profile?.id || body.playerId !== body.profile.id) {
+    sendJson(response, 400, { error: "Player identity mismatch." });
+    return;
+  }
+  const interested = challenge.interestedParticipants?.find((participant) => participant.playerId === body.playerId);
+  if (!interested) {
+    sendJson(response, 400, { error: "Select Join Championship before entering the lobby." });
+    return;
+  }
+  const group = groupCompetitions.get(challenge.groupCompetitionId);
+  if (!group) {
+    sendJson(response, 404, { error: "Championship lobby not found." });
+    return;
+  }
+  const alreadyEntered = group.participants.some((participant) => participant.playerId === body.playerId);
+  if (alreadyEntered) {
+    const match = await refreshPublicChampionshipChallenge(challenge);
+    sendJson(response, 200, {
+      status: group.status,
+      challenge: buildChallengeSummary(challenge, body.playerId),
+      groupCompetition: buildGroupCompetitionSummary(group),
+      competition: match?.players.some((player) => player.playerId === body.playerId)
+        ? buildCompetitionPayload(match, body.playerId)
+        : undefined,
+    });
+    return;
+  }
+  if (publicChampionshipEntryState(challenge.startAt) !== "open") {
+    sendJson(response, 400, {
+      error: Date.now() < challenge.startAt - PUBLIC_CHAMPIONSHIP_ENTRY_WINDOW_MS
+        ? "The Enter button opens one minute before the Championship starts."
+        : "Lobby entry closed five seconds before the Championship start time.",
+    });
+    return;
+  }
+  group.participants.push({ ...interested, joinedAt: Date.now() });
+  sendJson(response, 200, {
+    status: group.status,
+    challenge: buildChallengeSummary(challenge, body.playerId),
+    groupCompetition: buildGroupCompetitionSummary(group),
   });
 }
 
@@ -2874,17 +3372,32 @@ async function handleChallengeStatus(body, response) {
     return;
   }
 
+  if (challenge.format === "championship") {
+    const match = await refreshPublicChampionshipChallenge(challenge);
+    const group = groupCompetitions.get(challenge.groupCompetitionId);
+    const playerEntered = group?.participants.some((participant) => participant.playerId === body.playerId);
+    sendJson(response, 200, {
+      status: challenge.status,
+      challenge: buildChallengeSummary(challenge, body.playerId),
+      groupCompetition: playerEntered && group ? buildGroupCompetitionSummary(group) : undefined,
+      competition: playerEntered && match?.players.some((player) => player.playerId === body.playerId)
+        ? buildCompetitionPayload(match, body.playerId)
+        : undefined,
+    });
+    return;
+  }
+
   if (challenge.status === "accepted" && challenge.competitionId) {
     const match = competitionMatches.get(challenge.competitionId);
     sendJson(response, 200, {
       status: "accepted",
-      challenge: buildChallengeSummary(challenge),
+      challenge: buildChallengeSummary(challenge, body.playerId),
       competition: match ? buildCompetitionPayload(match, body.playerId) : undefined,
     });
     return;
   }
 
-  sendJson(response, 200, { status: challenge.status ?? "open", challenge: buildChallengeSummary(challenge) });
+  sendJson(response, 200, { status: challenge.status ?? "open", challenge: buildChallengeSummary(challenge, body.playerId) });
 }
 
 async function handleChallengeCreatorDecision(body, response) {
@@ -3064,7 +3577,7 @@ async function handleClassroomCreate(body, response) {
     return;
   }
 
-  const classroom = await createClassroom(body.teacherProfile, body.className, body.appVariant ?? "children");
+  const classroom = await createClassroom(body.teacherProfile, body.className, body.appVariant ?? "children", body.subject ?? null);
   sendJson(response, 200, { classroom });
 }
 
@@ -3205,6 +3718,18 @@ async function handleAssignmentCreate(body, response) {
 
   const activity = await createClassroomActivity(body, body.appVariant ?? "children");
   sendJson(response, 200, { activity });
+}
+
+async function handleAssignmentManualResults(body, response) {
+  if (!body.teacherProfile?.id || !body.classId || !Array.isArray(body.entries)) {
+    sendJson(response, 400, { error: "Teacher, class and student marks are required." });
+    return;
+  }
+  sendJson(response, 200, await createManualClassroomResults(
+    body.teacherProfile,
+    body,
+    body.appVariant ?? "children"
+  ));
 }
 
 async function handleAssignmentDuplicate(body, response) {
@@ -3392,34 +3917,62 @@ async function handleLessonNoteRefine(body, response) {
 async function resolveLessonNoteActivityContext(body) {
   const difficultyMap = { easy: "Beginner", hard: "Advanced", very_hard: "Expert" };
   const difficulty = difficultyMap[body.difficulty] ?? "Beginner";
-  const note = await getLessonNoteForTeacher(body.teacherProfile, body.noteId, body.appVariant ?? "children");
-  const subjectName = note.subject || "Lesson Note";
-  const topicLabel = note.topic || note.title;
+  const requestedNoteIds = Array.isArray(body.noteIds) && body.noteIds.length
+    ? body.noteIds
+    : body.noteId
+      ? [body.noteId]
+      : [];
+  const noteIds = [...new Set(requestedNoteIds.map((value) => String(value).trim()).filter(Boolean))];
+  if (!noteIds.length) throw Object.assign(new Error("Select at least one lesson note."), { statusCode: 400 });
+  if (noteIds.length > 10) throw Object.assign(new Error("Select no more than 10 lesson notes for one activity."), { statusCode: 400 });
+  const notes = await Promise.all(noteIds.map((noteId) => getLessonNoteForTeacher(body.teacherProfile, noteId, body.appVariant ?? "children")));
+  if (new Set(notes.map((note) => note.classId)).size !== 1) {
+    throw Object.assign(new Error("All selected lesson notes must belong to the same class."), { statusCode: 400 });
+  }
+  const subjectNames = [...new Set(notes.map((note) => note.subject?.trim()).filter(Boolean))];
+  const topicLabels = [...new Set(notes.map((note) => note.topic?.trim() || note.title).filter(Boolean))];
+  const subjectName = (subjectNames.length === 1
+    ? subjectNames[0]
+    : subjectNames.length
+      ? subjectNames.join(" / ")
+      : "Lesson Notes").slice(0, 240);
+  const topicLabel = topicLabels.join(", ").slice(0, 1000);
+  const questionSource = body.questionSource === "outside_note" ? "outside_note" : "note_only";
+  const perNoteLimit = Math.max(2000, Math.floor(28000 / notes.length));
+  const lessonNoteContent = notes.map((note, index) => [
+    `LESSON NOTE ${index + 1}: ${note.title}`,
+    `Subject: ${note.subject || "Not specified"}`,
+    `Topic: ${note.topic || note.title}`,
+    String(note.content ?? "").slice(0, perNoteLimit),
+  ].join("\n")).join("\n\n---\n\n").slice(0, 30000);
+  const lessonNoteTitle = notes.map((note) => note.title).join("; ").slice(0, 1000);
   const subject = {
     id: `lesson-note-${subjectName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "subject"}`,
     name: subjectName,
     tagline: "Teacher lesson note",
     icon: "book-open-variant",
     accent: ["#0E5C63", "#7EE2D9"],
-    description: `Questions based on ${note.title}`,
-    aiPromptHint: "Use the supplied teacher lesson note as the exclusive source for this activity. Preserve its terminology and intended academic level.",
-    topics: [{ id: "lesson-note-topic", label: topicLabel, description: `Content from ${note.title}`, keywords: [topicLabel.toLowerCase()] }],
+    description: `Questions based on ${notes.length === 1 ? notes[0].title : `${notes.length} selected lesson notes`}`,
+    aiPromptHint: questionSource === "outside_note"
+      ? "Use the selected lesson notes to establish the subjects, topics and level. Additional accurate knowledge is allowed only inside those selected subjects and topics."
+      : "Use the supplied teacher lesson notes as the exclusive sources for this activity. Preserve their terminology and intended academic level.",
+    topics: [{ id: "lesson-note-topic", label: topicLabel, description: `Content from ${notes.length} selected lesson note${notes.length === 1 ? "" : "s"}`, keywords: topicLabels.map((label) => label.toLowerCase()) }],
   };
-  return { note, subject, topicLabel, difficulty };
+  return { notes, noteIds, subject, topicLabel, topicLabels, difficulty, questionSource, lessonNoteTitle, lessonNoteContent };
 }
 
 async function handleLessonNoteActivityCandidates(body, response) {
-  if (!body.teacherProfile?.id || !body.noteId) {
-    sendJson(response, 400, { error: "Teacher and lesson note are required." });
+  if (!body.teacherProfile?.id || (!body.noteId && !body.noteIds?.length)) {
+    sendJson(response, 400, { error: "Teacher and at least one lesson note are required." });
     return;
   }
   const requestedCount = Math.max(1, Math.min(Number(body.questionCount ?? 5), 20));
   const batchCount = Math.max(1, Math.min(Number(body.batchCount ?? 3), requestedCount, 6));
-  const { note, subject, topicLabel, difficulty } = await resolveLessonNoteActivityContext(body);
+  const { subject, topicLabel, difficulty, questionSource, lessonNoteTitle, lessonNoteContent } = await resolveLessonNoteActivityContext(body);
   const questions = await generateQuestionSet({
     ...body, subject, grade: "Class lesson", level: 1, difficulty, focusMode: "topic",
     topicId: "lesson-note-topic", topicLabel, questionCount: batchCount,
-    profile: body.teacherProfile, lessonNoteTitle: note.title, lessonNoteContent: note.content,
+    profile: body.teacherProfile, lessonNoteTitle, lessonNoteContent, lessonNoteQuestionSource: questionSource,
   });
   sendJson(response, 200, { questions });
 }
@@ -3465,8 +4018,8 @@ async function handleLessonNoteDelete(body, response) {
 }
 
 async function handleLessonNoteActivityCreate(body, response) {
-  if (!body.teacherProfile?.id || !body.noteId || !["test", "assignment"].includes(body.type)) {
-    sendJson(response, 400, { error: "Teacher, lesson note, and activity type are required." });
+  if (!body.teacherProfile?.id || (!body.noteId && !body.noteIds?.length) || !["test", "assignment"].includes(body.type)) {
+    sendJson(response, 400, { error: "Teacher, at least one lesson note, and activity type are required." });
     return;
   }
   const isTest = body.type === "test";
@@ -3491,12 +4044,12 @@ async function handleLessonNoteActivityCreate(body, response) {
     return;
   }
   const requestedCount = Math.max(1, Math.min(Number(body.questionCount ?? 5), 20));
-  const { note, subject, topicLabel, difficulty } = await resolveLessonNoteActivityContext(body);
+  const { notes, noteIds, subject, topicLabel, topicLabels, difficulty, questionSource, lessonNoteTitle, lessonNoteContent } = await resolveLessonNoteActivityContext(body);
   const suppliedQuestions = Array.isArray(body.questions) ? body.questions.slice(0, requestedCount) : [];
   const questions = suppliedQuestions.length >= requestedCount ? suppliedQuestions : await generateQuestionSet({
     ...body, subject, grade: "Class lesson", level: 1, difficulty, focusMode: "topic",
     topicId: "lesson-note-topic", topicLabel, questionCount: requestedCount,
-    profile: body.teacherProfile, lessonNoteTitle: note.title, lessonNoteContent: note.content,
+    profile: body.teacherProfile, lessonNoteTitle, lessonNoteContent, lessonNoteQuestionSource: questionSource,
   });
   if (questions.length < requestedCount) {
     throw new Error(`Only ${questions.length} verified questions could be produced. Please try again.`);
@@ -3506,9 +4059,9 @@ async function handleLessonNoteActivityCreate(body, response) {
   const activityEndAt = isTest ? testEndAt : deadlineAt;
   const activity = await createClassroomActivity({
     teacherProfile: body.teacherProfile,
-    classId: note.classId,
+    classId: notes[0].classId,
     type: body.type,
-    title: `${note.title} ${body.type === "test" ? "Test" : "Assignment"}`,
+    title: `${notes.length === 1 ? notes[0].title : "Combined Lessons"} ${body.type === "test" ? "Test" : "Assignment"}`,
     subject,
     grade: "Class lesson",
     level: 1,
@@ -3517,7 +4070,7 @@ async function handleLessonNoteActivityCreate(body, response) {
     topicId: "lesson-note-topic",
     topicLabel,
     topicIds: ["lesson-note-topic"],
-    topicLabels: [topicLabel],
+    topicLabels,
     durationMinutes: isTest ? Math.max(1, Math.ceil(durationSeconds / 60)) : Math.max(5, Math.ceil((deadlineAt - now) / 60000)),
     availabilityHours: isTest ? 24 : Math.max(1, Math.ceil((deadlineAt - now) / 3600000)),
     startAt: activityStartAt,
@@ -3525,6 +4078,9 @@ async function handleLessonNoteActivityCreate(body, response) {
     resultVisibility: "private",
     questionOrderMode: "shuffled",
     questions,
+    administratorReviewRequired: Boolean(body.administratorReviewRequired),
+    sourceLessonNoteIds: noteIds,
+    sourceLessonNoteTitles: notes.map((note) => note.title),
   }, body.appVariant ?? "children");
   sendJson(response, 200, { activity });
 }
@@ -3553,6 +4109,14 @@ async function handleAssignmentUpdate(body, response) {
 
   const activity = await updateClassroomActivity(body, body.appVariant ?? "children");
   sendJson(response, 200, { activity });
+}
+
+async function handleAssignmentPublishApproved(body, response) {
+  if (!body.teacherProfile?.id || !body.activityId) {
+    sendJson(response, 400, { error: "Teacher profile and activity are required." });
+    return;
+  }
+  sendJson(response, 200, { activity: await publishApprovedClassroomActivity(body.teacherProfile, body.activityId, body.appVariant ?? "children") });
 }
 
 async function handleAssignmentList(body, response) {
@@ -3658,8 +4222,9 @@ const server = http.createServer(async (request, response) => {
       ok: true,
       provider: "openai",
       model: openAiModel,
+      reasoningEffort: openAiReasoningEffort,
       questionModel: openAiQuestionModel,
-      questionReasoningEffort: openAiQuestionReasoningEffort ?? null,
+      questionReasoningEffort: openAiQuestionReasoningEffort,
       verifierModel: openAiVerifierModel,
       verifierReasoningEffort: openAiVerifierReasoningEffort,
       imageModel: openAiImageModel || null,
@@ -3708,6 +4273,11 @@ const server = http.createServer(async (request, response) => {
 
     if (url.pathname === "/coach-plan") {
       await handlePlan(body, response);
+      return;
+    }
+
+    if (url.pathname === "/courses/metadata") {
+      await handleCreatedCourseMetadata(body, response);
       return;
     }
 
@@ -3768,6 +4338,16 @@ const server = http.createServer(async (request, response) => {
 
     if (url.pathname === "/competition/challenge/accept") {
       await handleChallengeAccept(body, response);
+      return;
+    }
+
+    if (url.pathname === "/competition/challenge/championship/join") {
+      await handleChampionshipInterest(body, response);
+      return;
+    }
+
+    if (url.pathname === "/competition/challenge/championship/enter") {
+      await handleChampionshipEnter(body, response);
       return;
     }
 
@@ -4002,7 +4582,7 @@ const server = http.createServer(async (request, response) => {
       const principal = await requireFirebasePrincipal(request);
       const school = body.name === undefined
         ? await updateSchoolLicence(principal, body.schoolId, body.licence)
-        : await updateSchoolRecord(principal, body.schoolId, { name: body.name, licence: body.licence });
+        : await updateSchoolRecord(principal, body.schoolId, { name: body.name, administratorEmail: body.administratorEmail, licence: body.licence });
       await syncAcademicGrantsToSchoolLicence({ school, principal });
       sendJson(response, 200, school);
       return;
@@ -4082,6 +4662,11 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
+    if (url.pathname === "/classroom/assignments/manual-results") {
+      await handleAssignmentManualResults(body, response);
+      return;
+    }
+
     if (url.pathname === "/classroom/assignments/duplicate") {
       await handleAssignmentDuplicate(body, response);
       return;
@@ -4145,6 +4730,11 @@ const server = http.createServer(async (request, response) => {
 
     if (url.pathname === "/classroom/assignments/update") {
       await handleAssignmentUpdate(body, response);
+      return;
+    }
+
+    if (url.pathname === "/classroom/assignments/publish-approved") {
+      await handleAssignmentPublishApproved(body, response);
       return;
     }
 

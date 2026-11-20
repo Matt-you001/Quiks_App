@@ -5,8 +5,11 @@ export interface SchoolResultFilters {
 export interface SchoolResultRow {
   resultId: string; schoolId: string; studentMembershipId: string; studentName: string;
   classId: string; className: string; activityId: string; title: string; subject: string;
+  classSubjectId?: string | null; classSubjectName?: string | null;
   type: string; appVariant: string; assessmentMode: string; score: number; submittedAt: number;
-  teacherSubmittedAt: number; teacherSubmittedBy?: string;
+  teacherSubmittedAt?: number; teacherSubmittedBy?: string;
+  schoolRecordedAt?: number; submissionSource?: "teacher_activity" | "teacher_manual";
+  manualEntryNote?: string;
   attemptNumber: number; scoreSource: string; adjustedScore?: number; adjustmentReason?: string;
   gradingStatus?: "awaiting_marking" | "finalized"; provisionalScore?: number;
   pointsAwarded?: number; totalPoints?: number; autoSubmitted?: boolean;
@@ -22,6 +25,8 @@ export interface SchoolReportTemplate {
   heading: string;
   accentColor: string;
   footerNote: string;
+  logoDataUrl?: string | null;
+  logoAltText?: string;
   showClass: boolean;
   showStudentClass: boolean;
   showAdmissionNumber: boolean;
@@ -31,6 +36,7 @@ export interface SchoolReportTemplate {
   showTeacherComment: boolean;
   showSignatures: boolean;
   showAverage: boolean;
+  showClassPosition: boolean;
   orientation: "portrait" | "landscape";
   customFields: SchoolReportTemplateField[];
   ratingSections: SchoolReportRatingSection[];
@@ -46,6 +52,7 @@ export interface SchoolReportRatingSection {
   sectionId: string;
   title: string;
   items: SchoolReportRatingItem[];
+  inputType: "text" | "options";
   scale: string[];
 }
 export interface SchoolReportTemplateCollection {
@@ -62,6 +69,7 @@ export interface SchoolReport {
   customFieldValues?: Record<string, string>;
   ratingValues?: Record<string, string>;
   average: number; calculation: string; revision: number;
+  classPosition?: number; classSize?: number;
   status: "draft" | "approved" | "sending" | "sent" | "delivery_unknown";
   createdAt: number; updatedAt: number;
   audit: Array<{ action: string; at: number; name: string; principalId: string }>;

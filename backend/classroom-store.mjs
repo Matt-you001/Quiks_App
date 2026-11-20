@@ -156,7 +156,16 @@ export async function authorizeClassroomRequest(path, body, actor, actorKey) {
       activity = store.activities[body.activityId];
       targets.push(store.classrooms[activity?.classId]);
     }
-    if (body.noteId) targets.push(store.classrooms[store.lessonNotes[body.noteId]?.classId]);
+    const requestedNoteIds = Array.isArray(body.noteIds) && body.noteIds.length
+      ? body.noteIds
+      : body.noteId
+        ? [body.noteId]
+        : [];
+    const normalizedNoteIds = [...new Set(requestedNoteIds.map((value) => String(value).trim()).filter(Boolean))];
+    if (normalizedNoteIds.length > 10) denyAccess("Select no more than 10 lesson notes for one activity.", 400);
+    for (const noteId of normalizedNoteIds) {
+      targets.push(store.classrooms[store.lessonNotes[noteId]?.classId]);
+    }
     if (body.membershipId) targets.push(store.classrooms[store.memberships[body.membershipId]?.classId]);
     if (targets.some((c) => !c)) denyAccess("Classroom resource not found.", 404);
     if (new Set(targets.map((c) => c.id)).size > 1) denyAccess("The requested classroom resources do not belong to the same class.");
@@ -279,6 +288,8 @@ function buildClassroomSummary(store, classroom) {
     classId: classroom.id,
     classCode: classroom.classCode ?? "",
     className: classroom.className,
+    subjectId: classroom.subjectId ?? null,
+    subjectName: classroom.subjectName ?? null,
     schoolId: classroom.schoolId ?? null,
     codePolicy: classroom.codePolicy ?? "shared",
     teacherProfileId: classroom.teacherProfileId,
@@ -390,13 +401,35 @@ function hashString(value) {
 }
 
 function getOrderedQuestionsForStudent(activity, profileId) {
-  const questions = activity.questionOrderMode !== "shuffled" ? [...activity.questions] : [...activity.questions]
-    .map((question, index) => ({
-      question,
-      weight: hashString(`${activity.id}:${profileId}:${question.id}:${index}`),
-    }))
-    .sort((left, right) => left.weight - right.weight)
-    .map((entry) => entry.question);
+  let questions = [...activity.questions];
+  if (activity.questionOrderMode === "shuffled") {
+    // Questions that use the same passage, diagram or case study must remain
+    // together. Shuffle those reference groups as units while standalone
+    // questions remain independently shuffleable.
+    const units = [];
+    const referenceUnits = new Map();
+    questions.forEach((question, index) => {
+      const referenceId = String(question.referenceMaterialId ?? "").trim();
+      if (!referenceId) {
+        units.push({ key: `question:${question.id}:${index}`, questions: [question] });
+        return;
+      }
+      let unit = referenceUnits.get(referenceId);
+      if (!unit) {
+        unit = { key: `reference:${referenceId}`, questions: [] };
+        referenceUnits.set(referenceId, unit);
+        units.push(unit);
+      }
+      unit.questions.push(question);
+    });
+    questions = units
+      .map((unit) => ({
+        ...unit,
+        weight: hashString(`${activity.id}:${profileId}:${unit.key}`),
+      }))
+      .sort((left, right) => left.weight - right.weight)
+      .flatMap((unit) => unit.questions);
+  }
   if (!activity.randomizeOptions) return questions.map(buildStudentQuestion);
   return questions.map((question) => {
     if (getQuestionType(question) === "written") return buildStudentQuestion(question);
@@ -443,6 +476,47 @@ function normalizeQuestionImage(image) {
   };
 }
 
+function normalizeReferenceMaterials(materials, questions) {
+  if (!Array.isArray(materials)) return [];
+  if (materials.length > 20) {
+    throw Object.assign(new Error("An activity can contain at most 20 reference materials."), { statusCode: 400 });
+  }
+  const questionIds = new Set((questions ?? []).map((question) => question.id));
+  const materialIds = new Set();
+  const normalized = materials.map((material, index) => {
+    const id = String(material?.id ?? `reference-${index + 1}`).trim().slice(0, 160);
+    const title = String(material?.title ?? "").trim().slice(0, 300);
+    const content = String(material?.content ?? "").trim().slice(0, 50_000);
+    const image = normalizeQuestionImage(material?.image);
+    if (!id || materialIds.has(id) || !title) {
+      throw Object.assign(new Error("Every reference material needs a unique ID and title."), { statusCode: 400 });
+    }
+    if (!content && !image) {
+      throw Object.assign(new Error(`Reference material \"${title}\" needs text or an image.`), { statusCode: 400 });
+    }
+    materialIds.add(id);
+    return {
+      id,
+      title,
+      instructions: String(material?.instructions ?? "").trim().slice(0, 2000) || undefined,
+      type: content && image ? "mixed" : image ? "image" : "text",
+      content: content || undefined,
+      image,
+      linkedQuestionIds: [],
+    };
+  });
+  const byId = new Map(normalized.map((material) => [material.id, material]));
+  for (const question of questions ?? []) {
+    if (!question.referenceMaterialId) continue;
+    const material = byId.get(question.referenceMaterialId);
+    if (!material || !questionIds.has(question.id)) {
+      throw Object.assign(new Error("A question is linked to reference material that no longer exists."), { statusCode: 400 });
+    }
+    material.linkedQuestionIds.push(question.id);
+  }
+  return normalized;
+}
+
 function normalizeActivityQuestions(questions) {
   if (!Array.isArray(questions) || questions.length === 0) {
     throw Object.assign(new Error("Add at least one question before publishing."), { statusCode: 400 });
@@ -462,6 +536,7 @@ function normalizeActivityQuestions(questions) {
       if (!markingGuide) throw Object.assign(new Error("Every written question needs a marking guide."), { statusCode: 400 });
       return {
         id, prompt, type, points, image,
+        referenceMaterialId: String(question.referenceMaterialId ?? "").trim().slice(0, 160) || undefined,
         options: [], answer: "", explanation: "",
         markingGuide,
         maxWords: Math.max(20, Math.min(5000, Math.floor(Number(question.maxWords ?? 500)))),
@@ -472,7 +547,7 @@ function normalizeActivityQuestions(questions) {
     if (options.length < 2 || options.length > 8 || !options.includes(answer)) {
       throw Object.assign(new Error("Every objective question needs 2 to 8 options and one matching correct answer."), { statusCode: 400 });
     }
-    return { id, prompt, type, points, image, options, answer, explanation: String(question.explanation ?? "").trim().slice(0, 10_000) };
+    return { id, prompt, type, points, image, referenceMaterialId: String(question.referenceMaterialId ?? "").trim().slice(0, 160) || undefined, options, answer, explanation: String(question.explanation ?? "").trim().slice(0, 10_000) };
   });
 }
 
@@ -629,9 +704,21 @@ function buildActivitySummary(store, activity, profileId) {
     schoolLinked: Boolean(store.classrooms[activity.classId]?.schoolId),
     schoolResultsPublishedAt: activity.schoolResultsPublishedAt,
     schoolResultsPublishedCount,
+    externalResultEntry: Boolean(activity.externalResultEntry),
+    externalResultDate: activity.externalResultDate,
+    manualEntryNote: activity.manualEntryNote,
     createdAt: activity.createdAt,
     submitted: ownSubmissions.length >= attemptsAllowed,
     score: ownSubmission?.score,
+    referenceMaterialCount: Array.isArray(activity.referenceMaterials) ? activity.referenceMaterials.length : 0,
+    administratorReviewRequired: Boolean(activity.administratorReviewRequired),
+    reviewStatus: activity.reviewStatus ?? "published",
+    reviewComment: activity.reviewComment,
+    reviewRequestedAt: activity.reviewRequestedAt,
+    reviewedAt: activity.reviewedAt,
+    reviewerName: activity.reviewerName,
+    sourceLessonNoteIds: Array.isArray(activity.sourceLessonNoteIds) ? activity.sourceLessonNoteIds : [],
+    sourceLessonNoteTitles: Array.isArray(activity.sourceLessonNoteTitles) ? activity.sourceLessonNoteTitles : [],
   };
 }
 
@@ -672,13 +759,17 @@ export async function upsertClassroomProfile(profile, appVariant) {
   });
 }
 
-export async function createClassroom(teacherProfile, className, appVariant) {
+export async function createClassroom(teacherProfile, className, appVariant, subject = null) {
   return mutateStore(async (store) => {
     if (normalizeRole(teacherProfile.role) !== "teacher") {
       throw new Error("Only teachers can create classes.");
     }
     const cleanClassName = String(className ?? "").trim();
     if (!cleanClassName || cleanClassName.length > 100) throw new Error("Enter a class name of 1–100 characters.");
+    const subjectName = subject ? String(subject.name ?? "").trim() : "";
+    const subjectId = subject ? String(subject.id ?? "custom").trim().toLowerCase() : "";
+    if (subject && (!subjectName || subjectName.length > 100)) throw new Error("Enter a subject name of 1–100 characters.");
+    if (subject && !/^[a-z0-9][a-z0-9-]{0,99}$/.test(subjectId)) throw new Error("Choose a valid subject.");
 
     store.profiles[teacherProfile.id] = normalizeProfileRecord(teacherProfile, appVariant);
 
@@ -690,6 +781,8 @@ export async function createClassroom(teacherProfile, className, appVariant) {
       id: classroomId,
       classCode,
       className: cleanClassName,
+      subjectId: subject ? subjectId : null,
+      subjectName: subject ? subjectName : null,
       teacherProfileId: teacherProfile.id,
       teacherName: teacherProfile.name,
       schoolId: teacherProfile.schoolId ?? null,
@@ -986,6 +1079,7 @@ export async function createClassroomActivity(payload, appVariant) {
     ensureTeacherOwnsClass(classroom, payload.teacherProfile.id);
 
     const normalizedQuestions = normalizeActivityQuestions(payload.questions);
+    const normalizedReferenceMaterials = normalizeReferenceMaterials(payload.referenceMaterials, normalizedQuestions);
     const questionCount = normalizedQuestions.length;
     const durationMinutes = Math.max(5, Number(payload.durationMinutes ?? 30));
     const now = Date.now();
@@ -1004,6 +1098,10 @@ export async function createClassroomActivity(payload, appVariant) {
         : startAt + Math.max(1, Number(payload.availabilityHours ?? 24)) * 60 * 60 * 1000;
     const activityId = randomUUID();
     const offline = normalizeOfflineDelivery(payload, isTest, endAt);
+    const administratorReviewRequired = Boolean(payload.administratorReviewRequired);
+    if (administratorReviewRequired && !classroom.schoolId) {
+      throw Object.assign(new Error("Administrator review is available only for a school-linked class."), { statusCode: 400 });
+    }
 
     const topicIds = Array.isArray(payload.topicIds)
       ? payload.topicIds.filter((topicId) => typeof topicId === "string" && topicId.trim())
@@ -1058,13 +1156,144 @@ export async function createClassroomActivity(payload, appVariant) {
       offlinePackageVersion: 1,
       accessCode: isTest ? String(payload.accessCode ?? "").trim().slice(0, 32) || undefined : undefined,
       questions: normalizedQuestions,
+      referenceMaterials: normalizedReferenceMaterials,
       questionCount,
       teacherProfileId: payload.teacherProfile.id,
       teacherName: payload.teacherProfile.name,
       createdAt: Date.now(),
+      administratorReviewRequired,
+      reviewStatus: administratorReviewRequired ? "pending_review" : "published",
+      reviewRequestedAt: administratorReviewRequired ? Date.now() : undefined,
+      sourceLessonNoteIds: Array.isArray(payload.sourceLessonNoteIds)
+        ? [...new Set(payload.sourceLessonNoteIds.map((value) => String(value).trim()).filter(Boolean))].slice(0, 10)
+        : [],
+      sourceLessonNoteTitles: Array.isArray(payload.sourceLessonNoteTitles)
+        ? payload.sourceLessonNoteTitles.map((value) => String(value).trim().slice(0, 200)).filter(Boolean).slice(0, 10)
+        : [],
     };
 
     return buildActivitySummary(store, store.activities[activityId], payload.teacherProfile.id);
+  });
+}
+
+export async function createManualClassroomResults(teacherProfile, payload, appVariant) {
+  return mutateStore(async (store) => {
+    store.profiles[teacherProfile.id] = normalizeProfileRecord(teacherProfile, appVariant);
+    const classroom = store.classrooms[payload.classId];
+    ensureTeacherOwnsClass(classroom, teacherProfile.id);
+    if (classroom.appVariant !== appVariant) {
+      throw Object.assign(new Error("This class belongs to another Quiks variant."), { statusCode: 403 });
+    }
+
+    const title = String(payload.title ?? "").trim();
+    const subject = String(payload.subject ?? "").trim();
+    const note = String(payload.note ?? "").trim().slice(0, 500) || undefined;
+    const type = ["assignment", "test", "exam"].includes(payload.type) ? payload.type : null;
+    const resultDate = Number(payload.resultDate);
+    const totalPoints = Number(payload.totalPoints);
+    const now = Date.now();
+    if (!title || title.length > 160) throw Object.assign(new Error("Enter an activity title of no more than 160 characters."), { statusCode: 400 });
+    if (!subject || subject.length > 120) throw Object.assign(new Error("Enter the subject for this result."), { statusCode: 400 });
+    if (!type) throw Object.assign(new Error("Choose whether this result is an assignment, test or exam."), { statusCode: 400 });
+    if (!Number.isFinite(resultDate) || resultDate < Date.UTC(2000, 0, 1) || resultDate > now + 86_400_000) {
+      throw Object.assign(new Error("Enter a valid result date that is not in the future."), { statusCode: 400 });
+    }
+    if (!Number.isFinite(totalPoints) || totalPoints <= 0 || totalPoints > 100_000) {
+      throw Object.assign(new Error("Enter a valid maximum obtainable mark."), { statusCode: 400 });
+    }
+    if (!Array.isArray(payload.entries) || payload.entries.length === 0 || payload.entries.length > 1000) {
+      throw Object.assign(new Error("Enter a mark for at least one student."), { statusCode: 400 });
+    }
+
+    const activeStudents = new Map(
+      getMembershipsForClass(store, classroom.id)
+        .filter((membership) => membership.status === "active" && membership.role === "student")
+        .map((membership) => [membership.membershipId, membership])
+    );
+    const seenMemberships = new Set();
+    const entries = payload.entries.map((entry) => {
+      const membershipId = String(entry?.membershipId ?? "").trim();
+      const membership = activeStudents.get(membershipId);
+      const pointsAwarded = Number(entry?.pointsAwarded);
+      if (!membership) throw Object.assign(new Error("One of the selected students is not an active member of this class."), { statusCode: 400 });
+      if (seenMemberships.has(membershipId)) throw Object.assign(new Error("Each student can have only one mark in this result entry."), { statusCode: 400 });
+      if (!Number.isFinite(pointsAwarded) || pointsAwarded < 0 || pointsAwarded > totalPoints) {
+        throw Object.assign(new Error(`Enter every mark from 0 to ${totalPoints}.`), { statusCode: 400 });
+      }
+      seenMemberships.add(membershipId);
+      return { membership, pointsAwarded: Math.round(pointsAwarded * 100) / 100 };
+    });
+
+    const activityId = randomUUID();
+    store.activities[activityId] = {
+      id: activityId,
+      classId: classroom.id,
+      type,
+      title,
+      subjectId: `external:${subject.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80) || "subject"}`,
+      subjectName: subject,
+      usesCustomSubject: true,
+      grade: classroom.className,
+      level: 1,
+      difficulty: "intermediate",
+      focusMode: "general",
+      durationMinutes: 0,
+      startAt: resultDate,
+      endAt: resultDate,
+      resultVisibility: "private",
+      questionOrderMode: "same",
+      assessmentMode: "standard",
+      assessmentFormat: "objective",
+      attemptsAllowed: 1,
+      navigationMode: "free",
+      exitPolicy: "warn_record",
+      randomizeOptions: false,
+      autoSubmit: false,
+      passMark: 50,
+      deliveryMode: "online",
+      offlinePackageVersion: 1,
+      questions: [],
+      questionCount: 0,
+      teacherProfileId: teacherProfile.id,
+      teacherName: teacherProfile.name,
+      externalResultEntry: true,
+      externalResultDate: resultDate,
+      manualEntryNote: note,
+      createdAt: now,
+    };
+
+    entries.forEach(({ membership, pointsAwarded }) => {
+      const submissionId = randomUUID();
+      store.submissions[submissionId] = {
+        submissionId,
+        activityId,
+        profileId: membership.profileId,
+        studentName: membership.name,
+        quiksId: membership.quiksId,
+        score: Math.round(pointsAwarded / totalPoints * 10_000) / 100,
+        gradingStatus: "finalized",
+        pointsAwarded,
+        totalPoints,
+        answers: [],
+        writtenGrades: [],
+        correctAnswers: 0,
+        totalQuestions: 0,
+        timeTakenSeconds: 0,
+        submittedAt: resultDate,
+        attemptNumber: 1,
+        autoSubmitted: false,
+        securityEventCount: 0,
+        scoreSource: "teacher_manual",
+        manualEntryNote: note,
+        enteredAt: now,
+        enteredBy: teacherProfile.id,
+      };
+    });
+
+    return {
+      activity: buildActivitySummary(store, store.activities[activityId], teacherProfile.id),
+      createdCount: entries.length,
+    };
   });
 }
 
@@ -1250,6 +1479,11 @@ export async function duplicateActivity(teacherProfile, activityId, appVariant) 
       startAt,
       endAt,
       createdAt: now,
+      reviewStatus: sourceActivity.administratorReviewRequired ? "pending_review" : "published",
+      reviewRequestedAt: sourceActivity.administratorReviewRequired ? now : undefined,
+      reviewComment: undefined,
+      reviewedAt: undefined,
+      reviewerName: undefined,
     };
 
     return buildActivitySummary(store, store.activities[nextActivityId], teacherProfile.id);
@@ -1272,6 +1506,7 @@ export async function updateClassroomActivity(payload, appVariant) {
     }
 
     const normalizedQuestions = normalizeActivityQuestions(payload.questions);
+    const normalizedReferenceMaterials = normalizeReferenceMaterials(payload.referenceMaterials, normalizedQuestions);
     const questionCount = normalizedQuestions.length;
     const durationMinutes = Math.max(1, Number(payload.durationMinutes ?? 1));
     const explicitStartAt = Number(payload.startAt ?? 0);
@@ -1280,6 +1515,10 @@ export async function updateClassroomActivity(payload, appVariant) {
     const endAt = Number.isFinite(explicitEndAt) && explicitEndAt > startAt ? explicitEndAt : activity.endAt;
     const isTest = payload.type === "test" || payload.type === "exam";
     const offline = normalizeOfflineDelivery(payload, isTest, endAt);
+    const administratorReviewRequired = Boolean(payload.administratorReviewRequired || activity.administratorReviewRequired);
+    if (administratorReviewRequired && !classroom.schoolId) {
+      throw Object.assign(new Error("Administrator review is available only for a school-linked class."), { statusCode: 400 });
+    }
 
     activity.type = payload.type === "exam" ? "exam" : payload.type === "test" ? "test" : "assignment";
     activity.title = payload.title.trim();
@@ -1330,7 +1569,14 @@ export async function updateClassroomActivity(payload, appVariant) {
     activity.offlinePackageVersion = Math.max(1, Number(activity.offlinePackageVersion ?? 1)) + 1;
     activity.accessCode = activity.type !== "assignment" ? String(payload.accessCode ?? "").trim().slice(0, 32) || undefined : undefined;
     activity.questions = normalizedQuestions;
+    activity.referenceMaterials = normalizedReferenceMaterials;
     activity.questionCount = questionCount;
+    activity.administratorReviewRequired = administratorReviewRequired;
+    activity.reviewStatus = administratorReviewRequired ? "pending_review" : "published";
+    activity.reviewRequestedAt = administratorReviewRequired ? Date.now() : undefined;
+    activity.reviewComment = undefined;
+    activity.reviewedAt = undefined;
+    activity.reviewerName = undefined;
 
     Object.keys(store.submissions).forEach((submissionId) => {
       if (store.submissions[submissionId].activityId === activity.id) {
@@ -1339,6 +1585,23 @@ export async function updateClassroomActivity(payload, appVariant) {
     });
 
     return buildActivitySummary(store, activity, payload.teacherProfile.id);
+  });
+}
+
+export async function publishApprovedClassroomActivity(teacherProfile, activityId, appVariant) {
+  return mutateStore(async (store) => {
+    store.profiles[teacherProfile.id] = normalizeProfileRecord(teacherProfile, appVariant);
+    const activity = store.activities[activityId];
+    if (!activity) throw Object.assign(new Error("Activity not found."), { statusCode: 404 });
+    const classroom = store.classrooms[activity.classId];
+    ensureTeacherOwnsClass(classroom, teacherProfile.id);
+    if (classroom.appVariant !== appVariant) throw Object.assign(new Error("This activity belongs to another Quiks variant."), { statusCode: 403 });
+    if (!activity.administratorReviewRequired || activity.reviewStatus !== "approved") {
+      throw Object.assign(new Error("The school administrator must approve this activity before the teacher can publish it."), { statusCode: 409 });
+    }
+    activity.reviewStatus = "published";
+    activity.publishedAt = Date.now();
+    return buildActivitySummary(store, activity, teacherProfile.id);
   });
 }
 
@@ -1367,6 +1630,8 @@ export async function listActivitiesForProfile(profile, appVariant) {
     return Object.values(store.activities)
       .filter((activity) => classIds.has(activity.classId))
       .filter((activity) => store.classrooms[activity.classId]?.appVariant === appVariant && sameSchool(store.classrooms[activity.classId], profile))
+      .filter((activity) => !activity.externalResultEntry || activity.teacherProfileId === profile.id)
+      .filter((activity) => activity.teacherProfileId === profile.id || (activity.reviewStatus ?? "published") === "published")
       .sort((left, right) => right.createdAt - left.createdAt)
       .map((activity) => buildActivitySummary(store, activity, profile.id));
   });
@@ -1387,6 +1652,12 @@ export async function getActivityDetails(profile, activityId, appVariant, access
 
     const membership = getActiveMembership(store, activity.classId, profile.id);
     const isTeacher = classroom.teacherProfileId === profile.id;
+    if (!isTeacher && (activity.reviewStatus ?? "published") !== "published") {
+      throw Object.assign(new Error("This activity is awaiting school administrator review and is not available to students yet."), { statusCode: 403 });
+    }
+    if (activity.externalResultEntry && !isTeacher) {
+      throw Object.assign(new Error("This result was entered by your teacher and is not an activity to attempt."), { statusCode: 403 });
+    }
     if (!membership && !isTeacher) {
       throw new Error("This profile is not part of the class.");
     }
@@ -1422,6 +1693,7 @@ export async function getActivityDetails(profile, activityId, appVariant, access
       teacherName: classroom.teacherName,
       submissions: visibleSubmissions,
       submissionDetails,
+      referenceMaterials: cloneValue(activity.referenceMaterials ?? []),
     };
   });
 }
@@ -1435,6 +1707,14 @@ export async function submitActivity(profile, activityId, submissionPayload, app
     const activity = store.activities[activityId];
     if (!activity) {
       throw new Error("Activity not found.");
+    }
+
+    if (activity.externalResultEntry) {
+      throw Object.assign(new Error("This result was entered by your teacher and is not an activity to attempt."), { statusCode: 403 });
+    }
+
+    if ((activity.reviewStatus ?? "published") !== "published") {
+      throw Object.assign(new Error("This activity is awaiting school administrator approval and cannot be submitted yet."), { statusCode: 403 });
     }
 
     if (getClassStatus(activity) === "closed") {

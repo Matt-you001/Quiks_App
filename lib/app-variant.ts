@@ -167,7 +167,7 @@ export const variantConfigs: Record<AppVariant, VariantConfig> = {
     curriculumSingular: "subject",
     curriculumPlural: "Subjects",
     allowedGrades: ["Grade 6", "Grade 7", "Grade 8", "Grade 9", "Grade 10", "Grade 11", "Grade 12", "High School"],
-    allowedSubjectIds: ["arithmetic", "english", "computer", "global-perspectives", "history", "economics", "geography", "government", "civic-education", "biology", "physics", "chemistry", "further-mathematics", "commerce", "arts", "music", "agricultural-science", "literature-in-english", "phe", "brainteaser"],
+    allowedSubjectIds: ["arithmetic", "english", "computer", "global-perspectives", "history", "economics", "geography", "government", "civic-education", "biology", "physics", "chemistry", "further-mathematics", "commerce", "accounting", "arts", "music", "agricultural-science", "literature-in-english", "phe", "brainteaser"],
     subjectNameOverrides: {
       arithmetic: "Mathematics",
     },

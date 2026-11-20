@@ -426,4 +426,12 @@ export const POSTGRES_MIGRATIONS = [
         );
     `,
   },
+  {
+    version: 3,
+    name: "lesson_timetable_planner_metadata",
+    sql: String.raw`
+      ALTER TABLE quiks_timetables
+        ADD COLUMN IF NOT EXISTS metadata jsonb NOT NULL DEFAULT '{}'::jsonb;
+    `,
+  },
 ];

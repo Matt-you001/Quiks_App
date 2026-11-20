@@ -24,6 +24,7 @@ import type {
   LessonNoteRefinementLevel,
   LessonNoteStudentAccess,
   LessonNoteActivityDifficulty,
+  LessonNoteQuestionSource,
   ClassroomActivityType,
   Question,
   UserProfile,
@@ -34,6 +35,7 @@ interface Props {
   classId: string;
   className: string;
   onActivityCreated?: () => void | Promise<void>;
+  schoolLinked?: boolean;
 }
 
 const refinementOptions: Array<{ id: LessonNoteRefinementLevel; label: string; hint: string }> = [
@@ -141,7 +143,7 @@ function formatTimeWithSeconds(timestamp: number | null) {
   return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}:${String(date.getSeconds()).padStart(2, "0")}`;
 }
 
-export function ClassroomLessonNotes({ profile, classId, className, onActivityCreated }: Props) {
+export function ClassroomLessonNotes({ profile, classId, className, onActivityCreated, schoolLinked = false }: Props) {
   const isTeacher = profile.role === "teacher";
   const [notes, setNotes] = useState<ClassroomLessonNote[]>([]);
   const [loading, setLoading] = useState(true);
@@ -160,6 +162,7 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
   const [error, setError] = useState<string | null>(null);
   const [viewingNoteId, setViewingNoteId] = useState<string | null>(null);
   const [activityNoteId, setActivityNoteId] = useState<string | null>(null);
+  const [selectedActivityNoteIds, setSelectedActivityNoteIds] = useState<string[]>([]);
   const [noteActivityType, setNoteActivityType] = useState<ClassroomActivityType>("assignment");
   const [noteActivityDifficulty, setNoteActivityDifficulty] = useState<LessonNoteActivityDifficulty>("easy");
   const [difficultyDropdownOpen, setDifficultyDropdownOpen] = useState(false);
@@ -176,6 +179,8 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
   const [acceptedQuestions, setAcceptedQuestions] = useState<Question[]>([]);
   const [candidateLoading, setCandidateLoading] = useState(false);
   const [reviewingAccepted, setReviewingAccepted] = useState(false);
+  const [questionSource, setQuestionSource] = useState<LessonNoteQuestionSource>("note_only");
+  const [administratorReviewRequired, setAdministratorReviewRequired] = useState(false);
   const noteActivityTestStartAt = useMemo(
     () => parseLocalDateTime(noteActivityTestDate, noteActivityTestStartTime),
     [noteActivityTestDate, noteActivityTestStartTime]
@@ -186,6 +191,10 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
       ? noteActivityTestStartAt + duration * 1000
       : null;
   }, [noteActivityTestDurationSeconds, noteActivityTestStartAt]);
+  const selectedActivityNotes = useMemo(
+    () => selectedActivityNoteIds.map((noteId) => notes.find((note) => note.noteId === noteId)).filter((note): note is ClassroomLessonNote => Boolean(note)),
+    [notes, selectedActivityNoteIds]
+  );
   const calendarDays = useMemo(() => {
     const first = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
     const start = new Date(first);
@@ -384,7 +393,9 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
   };
 
   const openActivityCreator = (note: ClassroomLessonNote) => {
-    setActivityNoteId((current) => current === note.noteId ? null : note.noteId);
+    const closing = activityNoteId === note.noteId;
+    setActivityNoteId(closing ? null : note.noteId);
+    setSelectedActivityNoteIds(closing ? [] : [note.noteId]);
     setNoteActivityType("assignment");
     setNoteActivityDifficulty("easy");
     setNoteActivityQuestionCount("5");
@@ -397,6 +408,28 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
     setCandidateQuestions([]);
     setAcceptedQuestions([]);
     setReviewingAccepted(false);
+    setQuestionSource("note_only");
+    setAdministratorReviewRequired(false);
+  };
+
+  const toggleActivityNote = (noteId: string) => {
+    setSelectedActivityNoteIds((current) => {
+      if (current.includes(noteId)) {
+        if (current.length === 1) {
+          Alert.alert("At least one note needed", "Keep at least one lesson note selected for this activity.");
+          return current;
+        }
+        return current.filter((value) => value !== noteId);
+      }
+      if (current.length >= 10) {
+        Alert.alert("Selection limit reached", "You can combine up to 10 lesson notes in one activity.");
+        return current;
+      }
+      return [...current, noteId];
+    });
+    setCandidateQuestions([]);
+    setAcceptedQuestions([]);
+    setReviewingAccepted(false);
   };
 
   const loadNoteActivityCandidates = async (note: ClassroomLessonNote) => {
@@ -405,14 +438,20 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
       Alert.alert("Question count needed", "Enter between 1 and 20 questions.");
       return;
     }
+    if (!selectedActivityNoteIds.length) {
+      Alert.alert("Lesson notes needed", "Select at least one lesson note.");
+      return;
+    }
     setCandidateLoading(true);
     try {
       const response = await generateLessonNoteActivityCandidates({
         teacherProfile: profile,
         noteId: note.noteId,
+        noteIds: selectedActivityNoteIds,
         difficulty: noteActivityDifficulty,
         questionCount: requested,
         batchCount: Math.min(6, Math.max(1, requested - acceptedQuestions.length)),
+        questionSource,
       });
       setCandidateQuestions((current) => [...current, ...response.questions.map((question, index) => ({ ...question, id: `${question.id}-${Date.now()}-${index}` }))]);
     } catch (caught) {
@@ -435,6 +474,10 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
     const durationSeconds = Number(noteActivityTestDurationSeconds);
     if (!Number.isInteger(requestedQuestionTotal) || requestedQuestionTotal < 1 || requestedQuestionTotal > 20) {
       Alert.alert("Question count needed", "Enter between 1 and 20 questions.");
+      return;
+    }
+    if (!selectedActivityNoteIds.length) {
+      Alert.alert("Lesson notes needed", "Select at least one lesson note.");
       return;
     }
     if (acceptedQuestions.length < questionTotal) {
@@ -466,6 +509,7 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
       await createActivityFromClassroomLessonNote({
         teacherProfile: profile,
         noteId: note.noteId,
+        noteIds: selectedActivityNoteIds,
         type: noteActivityType,
         difficulty: noteActivityDifficulty,
         questionCount: questionTotal,
@@ -473,10 +517,18 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
         startAt: noteActivityType === "test" ? noteActivityTestStartAt ?? undefined : undefined,
         durationSeconds: noteActivityType === "test" ? durationSeconds : undefined,
         questions: acceptedQuestions.slice(0, questionTotal),
+        questionSource,
+        administratorReviewRequired,
       });
       setActivityNoteId(null);
+      setSelectedActivityNoteIds([]);
       await onActivityCreated?.();
-      Alert.alert("Activity created", `${note.title} ${noteActivityType === "test" ? "Test" : "Assignment"} has been published. Open Class Activities and select View to inspect it.`);
+      Alert.alert(
+        administratorReviewRequired ? "Sent for administrator review" : "Activity created",
+        administratorReviewRequired
+          ? `${selectedActivityNotes.length > 1 ? "The combined-notes activity" : note.title} has been sent to the school administrator. Students will not see it until the administrator approves and publishes it.`
+          : `${selectedActivityNotes.length > 1 ? "Combined Lessons" : note.title} ${noteActivityType === "test" ? "Test" : "Assignment"} has been published. Open Class Activities and select View to inspect it.`
+      );
     } catch (caught) {
       Alert.alert("Activity not created", caught instanceof Error ? caught.message : "Please try again.");
     } finally {
@@ -616,8 +668,35 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
               </View>
               {activityNoteId === note.noteId ? (
                 <View style={styles.activityCreator}>
-                  <Text style={styles.subtitle}>Create activity from this lesson note</Text>
-                  <Text style={styles.optionHint}>Subject: {note.subject || "Lesson Note"} · Topic: {note.topic || note.title}. AI questions will use the note content as their source.</Text>
+                  <Text style={styles.subtitle}>Create activity from lesson notes</Text>
+                  <Text style={styles.optionHint}>Select one or more notes from this class. AI will combine their content when generating the activity.</Text>
+                  <Text style={styles.label}>Selected lesson notes ({selectedActivityNoteIds.length})</Text>
+                  <View style={styles.noteSelectionList}>
+                    {notes.map((availableNote) => {
+                      const selected = selectedActivityNoteIds.includes(availableNote.noteId);
+                      return (
+                        <Pressable
+                          key={`activity-source-${availableNote.noteId}`}
+                          accessibilityRole="checkbox"
+                          accessibilityState={{ checked: selected }}
+                          onPress={() => toggleActivityNote(availableNote.noteId)}
+                          style={[styles.noteSelectionOption, selected ? styles.noteSelectionOptionActive : null]}
+                        >
+                          <MaterialCommunityIcons name={selected ? "checkbox-marked-circle" : "checkbox-blank-circle-outline"} size={23} color={selected ? palette.aqua : "#78909C"} />
+                          <View style={styles.noteSelectionText}>
+                            <Text style={styles.optionTitle}>{lessonNoteListTitle(availableNote)}</Text>
+                            <Text style={styles.optionHint}>{[availableNote.subject, availableNote.topic].filter(Boolean).join(" · ") || availableNote.title}{availableNote.status === "draft" ? " · Draft" : ""}</Text>
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.subtitle}>Set questions from</Text>
+                  <View style={styles.actionRow}>
+                    <PrimaryButton label="Note Only" variant={questionSource === "note_only" ? "primary" : "secondary"} onPress={() => { setQuestionSource("note_only"); setCandidateQuestions([]); setAcceptedQuestions([]); }} style={styles.actionButton}/>
+                    <PrimaryButton label="Outside Note" variant={questionSource === "outside_note" ? "primary" : "secondary"} onPress={() => { setQuestionSource("outside_note"); setCandidateQuestions([]); setAcceptedQuestions([]); }} style={styles.actionButton}/>
+                  </View>
+                  <Text style={styles.optionHint}>{questionSource === "note_only" ? "AI will use only information contained in the selected lesson notes." : "AI may add questions from outside the notes, but only within the selected notes' subjects and topics."}</Text>
                   <Text style={styles.label}>Activity type</Text>
                   <View style={styles.actionRow}>
                     <PrimaryButton label="Assignment" variant={noteActivityType === "assignment" ? "primary" : "secondary"} onPress={() => setNoteActivityType("assignment")} style={styles.actionButton} />
@@ -684,9 +763,17 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
                   ) : null}
                   {acceptedQuestions.length ? <PrimaryButton label={reviewingAccepted ? "Hide accepted questions" : "View accepted questions"} variant="secondary" onPress={() => setReviewingAccepted((current) => !current)} /> : null}
                   {reviewingAccepted ? acceptedQuestions.map((question, index) => <View key={question.id} style={styles.acceptedQuestion}><MathText value={`${index + 1}. ${question.prompt}`} textStyle={styles.questionPrompt} /><PrimaryButton label="Remove" variant="ghost" onPress={() => setAcceptedQuestions((current) => current.filter((item) => item.id !== question.id))} compact /></View>) : null}
+                  {schoolLinked ? <View style={styles.questionCard}>
+                    <Text style={styles.subtitle}>School administrator review</Text>
+                    <Text style={styles.optionHint}>Grant the school administrator access to review these questions before students can see the activity.</Text>
+                    <View style={styles.actionRow}>
+                      <PrimaryButton label="Publish directly" variant={!administratorReviewRequired ? "primary" : "secondary"} onPress={() => setAdministratorReviewRequired(false)} style={styles.actionButton}/>
+                      <PrimaryButton label="Send for review" variant={administratorReviewRequired ? "primary" : "secondary"} onPress={() => setAdministratorReviewRequired(true)} style={styles.actionButton}/>
+                    </View>
+                  </View> : null}
                   <View style={styles.actionRow}>
-                    <PrimaryButton label={`Publish ${noteActivityType === "test" ? "Test" : "Assignment"}`} onPress={() => void createNoteActivity(note)} loading={creatingActivity} disabled={acceptedQuestions.length < Math.max(1, Number(noteActivityQuestionCount) || 1)} style={styles.actionButton} />
-                    <PrimaryButton label="Cancel" variant="ghost" onPress={() => setActivityNoteId(null)} style={styles.actionButton} />
+                    <PrimaryButton label={administratorReviewRequired ? "Submit for administrator review" : `Publish ${noteActivityType === "test" ? "Test" : "Assignment"}`} onPress={() => void createNoteActivity(note)} loading={creatingActivity} disabled={acceptedQuestions.length < Math.max(1, Number(noteActivityQuestionCount) || 1)} style={styles.actionButton} />
+                    <PrimaryButton label="Cancel" variant="ghost" onPress={() => { setActivityNoteId(null); setSelectedActivityNoteIds([]); }} style={styles.actionButton} />
                   </View>
                 </View>
               ) : null}
@@ -749,6 +836,10 @@ const styles = StyleSheet.create({
   actionButton: { flexGrow: 1, flexBasis: 150 },
   noteCard: { borderWidth: 1, borderColor: "#DCE7EE", borderRadius: 20, padding: 16, gap: 12, backgroundColor: "#FFFFFF" },
   activityCreator: { backgroundColor: "#F1F8FA", borderRadius: 18, padding: 14, gap: 10, borderWidth: 1, borderColor: "#D8E8ED" },
+  noteSelectionList: { gap: 8 },
+  noteSelectionOption: { flexDirection: "row", alignItems: "center", gap: 10, borderWidth: 1, borderColor: "#CEDCE6", backgroundColor: "#FFFFFF", borderRadius: 14, padding: 12 },
+  noteSelectionOptionActive: { borderColor: palette.aqua, backgroundColor: "#EAFBF8" },
+  noteSelectionText: { flex: 1 },
   noteHeader: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 12 },
   noteHeaderText: { flex: 1 },
   noteMeta: { color: palette.aqua, fontSize: 12, fontWeight: "800", marginTop: 3 },

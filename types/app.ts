@@ -41,6 +41,18 @@ export interface QuestionImage {
   altText?: string;
 }
 
+export type ClassroomReferenceMaterialType = "text" | "image" | "mixed";
+
+export interface ClassroomReferenceMaterial {
+  id: string;
+  title: string;
+  instructions?: string;
+  type: ClassroomReferenceMaterialType;
+  content?: string;
+  image?: QuestionImage;
+  linkedQuestionIds?: string[];
+}
+
 export interface AppAccount {
   uid: string;
   name: string;
@@ -101,6 +113,17 @@ export interface UserProfile {
   academicPackageEntitlements?: SchoolAcademicPackageEntitlements;
   schoolLicenceStatus?: SchoolLicenceStatus;
   schoolLicenceExpiresAt?: number | null;
+  createdCourses?: UserCreatedCourse[];
+}
+
+export interface UserCreatedCourse {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  topics: string[];
+  icon: string;
+  createdAt: number;
 }
 
 export interface Question {
@@ -114,6 +137,7 @@ export interface Question {
   markingGuide?: string;
   maxWords?: number;
   image?: QuestionImage;
+  referenceMaterialId?: string;
 }
 
 export interface SessionResult {
@@ -147,6 +171,16 @@ export interface SessionResult {
   competitionMode?: "head_to_head" | "group";
   competitionPlacement?: number;
   competitionStandings?: CompetitionStanding[];
+  groupCompetitionId?: string;
+  groupCompetitionCode?: string;
+  groupCompetitionFormat?: GroupCompetitionFormat;
+  championshipRound?: number;
+  championshipStatus?: "round_active" | "between_rounds" | "completed";
+  championshipEliminated?: boolean;
+  championshipAdvanced?: boolean;
+  championshipWinnerId?: string;
+  championshipWinnerName?: string;
+  championshipNextRoundStartAt?: number;
   classroomActivityId?: string;
   questionSource?: QuestionResponse["source"];
 }
@@ -314,6 +348,19 @@ export interface CoachPlanRequest {
   profile?: UserProfile | null;
 }
 
+export interface CreatedCourseMetadataRequest {
+  profile: UserProfile;
+  title: string;
+  subtitle?: string;
+}
+
+export interface CreatedCourseMetadataResponse {
+  subtitle: string;
+  description: string;
+  topics: string[];
+  icon: string;
+}
+
 export interface ClassroomProfileSyncRequest {
   profile: UserProfile;
 }
@@ -333,6 +380,8 @@ export interface ClassroomMemberSummary {
 export interface ClassroomSummary {
   schoolId?: string | null;
   codePolicy?: "shared" | "teacher_generated";
+  subjectId?: string | null;
+  subjectName?: string | null;
   classId: string;
   classCode: string;
   className: string;
@@ -347,6 +396,7 @@ export interface ClassroomSummary {
 export interface ClassroomClassCreateRequest {
   teacherProfile: UserProfile;
   className: string;
+  subject?: { id: string; name: string } | null;
 }
 
 export interface ClassroomClassListRequest {
@@ -663,7 +713,7 @@ export interface SchoolClassNaming {
 
 export interface SchoolOwnerRecordUpdateRequest {
   schoolId: string;
-  patch: { name: string; licence: Pick<SchoolLicence, "startAt" | "endAt"> };
+  patch: { name: string; administratorEmail: string; licence: Pick<SchoolLicence, "startAt" | "endAt"> };
 }
 
 export interface SchoolMembershipListResponse {
@@ -730,6 +780,102 @@ export interface SchoolAdministrationSettings {
   currency: string;
 }
 
+export type SchoolLessonTimetableDayCode = "monday" | "tuesday" | "wednesday" | "thursday" | "friday";
+
+export interface SchoolLessonTimetableBreak {
+  id?: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface SchoolLessonTimetableDay {
+  day: SchoolLessonTimetableDayCode;
+  label: string;
+  enabled: boolean;
+  sameAsMonday?: boolean;
+  startTime?: string;
+  endTime?: string;
+  breaks: SchoolLessonTimetableBreak[];
+  availableMinutes: number;
+}
+
+export interface SchoolLessonTimetableSubject {
+  id: string;
+  name: string;
+  weeklyMinutes: number;
+  doublePeriodsPerWeek: number;
+  periodsPerWeek: number;
+  singlePeriodsPerWeek: number;
+}
+
+export interface SchoolLessonTimetableScheduleEntry {
+  id: string;
+  day: SchoolLessonTimetableDayCode;
+  kind: "lesson" | "break";
+  title: string;
+  subject?: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  periodType?: "single" | "double";
+  periodCount?: 1 | 2;
+}
+
+export interface SchoolLessonTimetablePlan {
+  version: 2;
+  name: string;
+  className: string;
+  periodDurationMinutes: number;
+  days: SchoolLessonTimetableDay[];
+  subjects: SchoolLessonTimetableSubject[];
+  schedule: SchoolLessonTimetableScheduleEntry[];
+  requiredLessonMinutes: number;
+  availableTeachingMinutes: number;
+  unusedTeachingMinutes: number;
+  generatedAt: string;
+  updatedAt?: string;
+}
+
+export interface SchoolLessonTimetableCreateRequest {
+  schoolId: string;
+  name: string;
+  className: string;
+  periodDurationMinutes: number;
+  days: Record<SchoolLessonTimetableDayCode, {
+    enabled?: boolean;
+    sameAsMonday?: boolean;
+    startTime?: string;
+    endTime?: string;
+    breaks?: SchoolLessonTimetableBreak[];
+  }>;
+  subjects: Array<Pick<SchoolLessonTimetableSubject, "id" | "name" | "weeklyMinutes">>;
+}
+
+export type SchoolExamTimetablePlanningMode = "class" | "school";
+export interface SchoolExamTimetableClass { id: string; name: string; studentCount: number }
+export interface SchoolExamTimetableVenue { id: string; name: string; capacity: number }
+export interface SchoolExamTimetableSubject { id: string; name: string; durationMinutes: number; classId?: string; className?: string }
+export interface SchoolExamTimetableScheduleEntry {
+  id: string; date: string; title: string; subject: string;
+  classId: string; className: string; studentCount: number; venueId: string; venueName: string;
+  startTime: string; endTime: string; durationMinutes: number;
+}
+export interface SchoolExamTimetablePlan {
+  version: 3; planningMode: SchoolExamTimetablePlanningMode; name: string; className: string; venueName: string | null;
+  classes: SchoolExamTimetableClass[]; venues: SchoolExamTimetableVenue[];
+  startDate: string; endDate: string; durationDays: number; excludedDates: string[];
+  dailyStartTime: string; dailyEndTime: string; subjects: SchoolExamTimetableSubject[];
+  schedule: SchoolExamTimetableScheduleEntry[]; generatedAt: string; updatedAt?: string;
+}
+export interface SchoolExamTimetableCreateRequest {
+  schoolId: string; planningMode: SchoolExamTimetablePlanningMode; name: string; className?: string; venueName?: string;
+  classes?: SchoolExamTimetableClass[]; venues?: SchoolExamTimetableVenue[];
+  startDate: string; endDate: string; durationDays: number; excludedDates: string[];
+  dailyStartTime: string; dailyEndTime: string;
+  subjects: SchoolExamTimetableSubject[];
+}
+
 export interface SchoolAdministrationSummary {
   modules: Array<{ code: SchoolAdministrationModuleCode; name: string }>;
   grants: SchoolAdministrationGrant[];
@@ -758,7 +904,7 @@ export interface SchoolAdministrationSummary {
   transportAssignments: Array<{ id: string; routeId: string; vehicleId: string | null; personId: string; startsOn: string; endsOn: string | null; status: string; routeName: string; registrationNumber: string | null }>;
   attendanceSessions: Array<{ id: string; attendanceDate: string; sessionLabel: string; createdAt: string; recordCount: number }>;
   lessonPlans: Array<{ id: string; subject: string; title: string; status: string; createdAt: string; updatedAt: string }>;
-  timetables: Array<{ id: string; timetableType: "lesson" | "exam"; name: string; status: string; createdAt: string }>;
+  timetables: Array<{ id: string; timetableType: "lesson" | "exam"; name: string; status: string; lessonPlanner?: SchoolLessonTimetablePlan | null; examPlanner?: SchoolExamTimetablePlan | null; createdAt: string }>;
   timetableEntries: Array<{ id: string; timetableId: string; subject: string | null; title: string; startsAt: string; endsAt: string; location: string | null }>;
   staffReports: Array<{ id: string; staffPersonId: string; reportType: string; status: string; createdAt: string; updatedAt: string }>;
   recentAudit: Array<{ id: number; action: string; entityType: string; entityId: string | null; occurredAt: string }>;
@@ -817,7 +963,11 @@ export interface ClassroomQuestionCandidateRequest {
   batchCount?: number;
   assessmentFormat?: ClassroomAssessmentFormat;
   candidateType?: ClassroomQuestionType;
+  referenceMaterial?: ClassroomReferenceMaterial;
 }
+
+export type ClassroomActivityReviewStatus = "not_requested" | "pending_review" | "changes_requested" | "approved" | "published";
+export type LessonNoteQuestionSource = "note_only" | "outside_note";
 
 export interface ClassroomQuestionCandidateResponse {
   questions: Question[];
@@ -869,9 +1019,21 @@ export interface ClassroomActivitySummary {
   schoolLinked?: boolean;
   schoolResultsPublishedAt?: number;
   schoolResultsPublishedCount?: number;
+  externalResultEntry?: boolean;
+  externalResultDate?: number;
+  manualEntryNote?: string;
   createdAt: number;
   submitted?: boolean;
   score?: number;
+  referenceMaterialCount?: number;
+  administratorReviewRequired?: boolean;
+  reviewStatus?: ClassroomActivityReviewStatus;
+  reviewComment?: string;
+  reviewRequestedAt?: number;
+  reviewedAt?: number;
+  reviewerName?: string;
+  sourceLessonNoteIds?: string[];
+  sourceLessonNoteTitles?: string[];
 }
 
 export interface ClassroomActivityCreateRequest {
@@ -912,10 +1074,36 @@ export interface ClassroomActivityCreateRequest {
   offlineConfiguration?: OfflineExamConfiguration;
   accessCode?: string;
   questions: Question[];
+  referenceMaterials?: ClassroomReferenceMaterial[];
+  administratorReviewRequired?: boolean;
+  sourceLessonNoteIds?: string[];
+  sourceLessonNoteTitles?: string[];
 }
 
 export interface ClassroomActivityCreateResponse {
   activity: ClassroomActivitySummary;
+}
+
+export interface ClassroomExternalResultEntry {
+  membershipId: string;
+  pointsAwarded: number;
+}
+
+export interface ClassroomExternalResultsCreateRequest {
+  teacherProfile: UserProfile;
+  classId: string;
+  type: ClassroomActivityType;
+  title: string;
+  subject: string;
+  resultDate: number;
+  totalPoints: number;
+  note?: string;
+  entries: ClassroomExternalResultEntry[];
+}
+
+export interface ClassroomExternalResultsCreateResponse {
+  activity: ClassroomActivitySummary;
+  createdCount: number;
 }
 
 export interface ClassroomActivityDuplicateRequest {
@@ -1001,6 +1189,7 @@ export interface ClassroomActivityDetailsResponse {
   teacherName: string;
   submissions?: ClassroomSubmissionSummary[];
   submissionDetails?: ClassroomSubmissionDetail[];
+  referenceMaterials?: ClassroomReferenceMaterial[];
 }
 
 export interface ClassroomActivitySubmitRequest {
@@ -1065,6 +1254,7 @@ export interface OfflineExamStudentQuestion {
   points: number;
   maxWords?: number;
   image?: QuestionImage;
+  referenceMaterialId?: string;
 }
 
 export interface OfflineExamPayload {
@@ -1095,6 +1285,7 @@ export interface OfflineExamPayload {
   exitPolicy: ClassroomExitPolicy;
   activationCodeHash?: string;
   questions: OfflineExamStudentQuestion[];
+  referenceMaterials?: ClassroomReferenceMaterial[];
   issuedAt: number;
 }
 
@@ -1223,6 +1414,7 @@ export type LessonNoteActivityDifficulty = "easy" | "hard" | "very_hard";
 export interface ClassroomLessonNoteActivityCreateRequest {
   teacherProfile: UserProfile;
   noteId: string;
+  noteIds?: string[];
   type: ClassroomActivityType;
   difficulty: LessonNoteActivityDifficulty;
   questionCount: number;
@@ -1230,6 +1422,8 @@ export interface ClassroomLessonNoteActivityCreateRequest {
   startAt?: number;
   durationSeconds?: number;
   questions?: Question[];
+  questionSource?: LessonNoteQuestionSource;
+  administratorReviewRequired?: boolean;
 }
 
 export interface ClassroomLessonNoteActivityCreateResponse {
@@ -1239,9 +1433,11 @@ export interface ClassroomLessonNoteActivityCreateResponse {
 export interface ClassroomLessonNoteActivityCandidateRequest {
   teacherProfile: UserProfile;
   noteId: string;
+  noteIds?: string[];
   difficulty: LessonNoteActivityDifficulty;
   questionCount: number;
   batchCount?: number;
+  questionSource?: LessonNoteQuestionSource;
 }
 
 export interface ClassroomLessonNoteActivityCandidateResponse {
@@ -1341,21 +1537,44 @@ export interface CompetitionQuestionPayload {
   opponentId?: string;
   mode?: "head_to_head" | "group";
   participantCount?: number;
+  level?: number;
+  difficulty?: Difficulty;
   questions: Question[];
   chats?: CompetitionChatMessage[];
   startAt?: number;
   endAt?: number;
   liveProgress?: CompetitionLiveProgress[];
   standings?: CompetitionStanding[];
+  groupCompetitionId?: string;
+  groupCompetitionCode?: string;
+  groupCompetitionFormat?: GroupCompetitionFormat;
+  championshipRound?: number;
+  championshipStatus?: "round_active" | "between_rounds" | "completed";
+  championshipEliminated?: boolean;
+  championshipAdvanced?: boolean;
+  championshipWinnerId?: string;
+  championshipWinnerName?: string;
+  championshipNextRoundStartAt?: number;
 }
 
-export type GroupCompetitionStatus = "scheduled" | "starting" | "started" | "cancelled_insufficient_players";
+export type GroupCompetitionFormat = "one_off" | "championship";
+export type ChampionshipEliminationMode = "single" | "double" | "staggered";
+
+export type GroupCompetitionStatus =
+  | "scheduled"
+  | "starting"
+  | "started"
+  | "between_rounds"
+  | "completed"
+  | "cancelled_insufficient_players";
 
 export interface GroupCompetitionParticipant {
   playerId: string;
   playerName: string;
   joinedAt: number;
   creator: boolean;
+  eliminated?: boolean;
+  eliminatedRound?: number;
 }
 
 export interface GroupCompetitionSummary {
@@ -1377,11 +1596,22 @@ export interface GroupCompetitionSummary {
   endAt: number;
   participantCount: number;
   participants: GroupCompetitionParticipant[];
+  format: GroupCompetitionFormat;
+  eliminationMode?: ChampionshipEliminationMode;
+  minimumParticipants: number;
+  currentRound: number;
+  activeParticipantCount: number;
+  nextRoundStartAt?: number;
+  winnerId?: string;
+  winnerName?: string;
+  publicAccess?: boolean;
 }
 
 export interface GroupCompetitionCreateRequest extends CompetitionJoinRequest {
   durationSeconds: number;
   startAt: number;
+  format: GroupCompetitionFormat;
+  eliminationMode?: ChampionshipEliminationMode;
 }
 
 export interface GroupCompetitionJoinRequest {
@@ -1403,10 +1633,17 @@ export interface GroupCompetitionResponse {
 
 export type CompetitionChallengeStatus =
   | "open"
+  | "scheduled"
+  | "entry_open"
+  | "started"
+  | "completed"
+  | "cancelled_insufficient_players"
   | "awaiting_creator_confirmation"
   | "accepted"
   | "declined"
   | "cancelled";
+
+export type CompetitionChallengeFormat = "head_to_head" | "championship";
 
 export interface CompetitionChallengeNotificationDiagnostics {
   registrationPresent: boolean;
@@ -1431,6 +1668,18 @@ export interface CompetitionChallengeSummary {
   creatorId: string;
   creatorName: string;
   createdAt: number;
+  format: CompetitionChallengeFormat;
+  startAt?: number;
+  entryOpensAt?: number;
+  entryClosesAt?: number;
+  entryState?: "waiting" | "open" | "closed";
+  eliminationMode?: ChampionshipEliminationMode;
+  interestedCount?: number;
+  entrantCount?: number;
+  userInterested?: boolean;
+  userEntered?: boolean;
+  enteredParticipants?: GroupCompetitionParticipant[];
+  groupCompetitionId?: string;
   acceptedById?: string;
   acceptedByName?: string;
   creatorNotification?: CompetitionChallengeNotificationDiagnostics;
@@ -1466,6 +1715,16 @@ export interface CompetitionStatusResponse {
   mode?: "head_to_head" | "group";
   playerPosition?: number;
   standings?: CompetitionStanding[];
+  groupCompetitionId?: string;
+  groupCompetitionCode?: string;
+  groupCompetitionFormat?: GroupCompetitionFormat;
+  championshipRound?: number;
+  championshipStatus?: "round_active" | "between_rounds" | "completed";
+  championshipEliminated?: boolean;
+  championshipAdvanced?: boolean;
+  championshipWinnerId?: string;
+  championshipWinnerName?: string;
+  championshipNextRoundStartAt?: number;
 }
 
 export interface CompetitionSubmitRequest {
@@ -1490,6 +1749,16 @@ export interface CompetitionSubmitResponse {
   mode?: "head_to_head" | "group";
   playerPosition?: number;
   standings?: CompetitionStanding[];
+  groupCompetitionId?: string;
+  groupCompetitionCode?: string;
+  groupCompetitionFormat?: GroupCompetitionFormat;
+  championshipRound?: number;
+  championshipStatus?: "round_active" | "between_rounds" | "completed";
+  championshipEliminated?: boolean;
+  championshipAdvanced?: boolean;
+  championshipWinnerId?: string;
+  championshipWinnerName?: string;
+  championshipNextRoundStartAt?: number;
 }
 
 export interface CompetitionChatSendRequest {
@@ -1505,10 +1774,13 @@ export interface CompetitionChatSendResponse {
 
 export interface CompetitionChallengeCreateRequest extends CompetitionJoinRequest {
   durationSeconds: number;
+  format?: CompetitionChallengeFormat;
+  startAt?: number;
+  eliminationMode?: ChampionshipEliminationMode;
 }
 
 export interface CompetitionChallengeCreateResponse {
-  status: "open";
+  status: CompetitionChallengeStatus;
   challenge: CompetitionChallengeSummary;
 }
 
@@ -1540,6 +1812,27 @@ export interface CompetitionChallengeStatusRequest {
 export interface CompetitionChallengeStatusResponse {
   status: CompetitionChallengeStatus | "not_found";
   challenge?: CompetitionChallengeSummary;
+  competition?: CompetitionQuestionPayload;
+  groupCompetition?: GroupCompetitionSummary;
+}
+
+export interface CompetitionChampionshipInterestRequest {
+  challengeId: string;
+  playerId: string;
+  profile: UserProfile;
+}
+
+export interface CompetitionChampionshipInterestResponse {
+  status: CompetitionChallengeStatus;
+  challenge: CompetitionChallengeSummary;
+}
+
+export interface CompetitionChampionshipEnterRequest extends CompetitionChampionshipInterestRequest {}
+
+export interface CompetitionChampionshipEnterResponse {
+  status: GroupCompetitionStatus;
+  challenge: CompetitionChallengeSummary;
+  groupCompetition: GroupCompetitionSummary;
   competition?: CompetitionQuestionPayload;
 }
 

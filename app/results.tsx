@@ -121,7 +121,7 @@ export default function ResultsScreen() {
   }, [result, subscriptionLoaded, subscriptionTier]);
 
   const passed = result ? result.score >= SCORE_THRESHOLD : false;
-  const rematchSubject = result ? getSubjectById(result.subjectId, language) : null;
+  const rematchSubject = result ? getSubjectById(result.subjectId, language, profile) : null;
   const nextDifficulty =
     result && params.nextDifficulty && !Array.isArray(params.nextDifficulty) && allowedDifficulties.includes(params.nextDifficulty as Difficulty)
       ? (params.nextDifficulty as Difficulty)
@@ -136,6 +136,7 @@ export default function ResultsScreen() {
   const isCompetition = Boolean(result?.competitionId);
   const certificateJustUnlocked = certificate?.completionResultId === result?.id;
   const isGroupCompetition = result?.competitionMode === "group";
+  const isChampionship = result?.groupCompetitionFormat === "championship";
   const canUseRematch = Boolean(
     result?.competitionId &&
       !isGroupCompetition &&
@@ -146,7 +147,15 @@ export default function ResultsScreen() {
       result.competitionOutcome !== "pending"
   );
   const competitionOutcomeText =
-    result?.competitionOutcome === "won"
+    isChampionship && result?.championshipStatus === "completed"
+      ? result.championshipWinnerId === profile?.id
+        ? "You are the Championship winner!"
+        : `Champion: ${result.championshipWinnerName ?? "To be confirmed"}`
+      : isChampionship && result?.championshipEliminated
+        ? `You were eliminated after Round ${result.championshipRound ?? "-"}.`
+        : isChampionship && result?.championshipAdvanced
+          ? `You advanced from Round ${result.championshipRound ?? "-"}.`
+          : result?.competitionOutcome === "won"
       ? t(language, "wonCompetition")
       : result?.competitionOutcome === "lost"
         ? t(language, "lostCompetition")
@@ -402,9 +411,12 @@ export default function ResultsScreen() {
         <View style={styles.card}>
           <Text style={styles.title}>{t(language, "competitionSummary")}</Text>
           {isGroupCompetition ? (
-            <Text style={styles.summaryLine}>
-              Position: {result.competitionPlacement ?? "-"} of {result.competitionParticipantCount}
-            </Text>
+            <>
+              {isChampionship ? <Text style={styles.summaryLine}>Championship Round {result.championshipRound ?? "-"}</Text> : null}
+              <Text style={styles.summaryLine}>
+                Position: {result.competitionPlacement ?? "-"} of {result.competitionParticipantCount}
+              </Text>
+            </>
           ) : (
             <Text style={styles.summaryLine}>
               {t(language, "opponent")}: {result.competitionOpponentName ?? "-"}
@@ -424,9 +436,24 @@ export default function ResultsScreen() {
             <View style={styles.rematchActions}>
               {result.competitionStandings.map((standing) => (
                 <Text key={standing.playerId} style={styles.summaryLine}>
+                  {isChampionship && standing.playerId === result.championshipWinnerId ? "🏆 " : ""}
                   #{standing.position} {standing.playerName}: {standing.score}%{standing.finished ? ` in ${standing.timeTakenSeconds}s` : ""}
                 </Text>
               ))}
+            </View>
+          ) : null}
+          {isChampionship && result.groupCompetitionCode ? (
+            <View style={styles.rematchActions}>
+              {result.championshipAdvanced && result.championshipNextRoundStartAt ? (
+                <Text style={styles.rematchHint}>
+                  Next round starts {new Date(result.championshipNextRoundStartAt).toLocaleString()}.
+                </Text>
+              ) : null}
+              <PrimaryButton
+                label={result.championshipStatus === "completed" ? "View Championship" : "Return to Championship lobby"}
+                variant="secondary"
+                onPress={() => router.replace({ pathname: "/competition", params: { groupCode: result.groupCompetitionCode } } as never)}
+              />
             </View>
           ) : null}
           {canUseRematch ? (

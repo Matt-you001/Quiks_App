@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, BackHandler, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, AppState, BackHandler, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { AppBackground } from "../components/AppBackground";
 import { DemoAdBanner } from "../components/DemoAdBanner";
 import { PremiumFeatureDialog } from "../components/PremiumFeatureDialog";
@@ -47,6 +47,7 @@ import type {
   CompetitionRematchResponse,
   Difficulty,
   ClassroomExitPolicy,
+  ClassroomReferenceMaterial,
   Question,
   QuestionFocusMode,
   QuestionRequest,
@@ -79,7 +80,7 @@ export default function SessionScreen() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [subscriptionTier, setSubscriptionTier] = useState<SubscriptionTier>("free");
   const language = profile?.language ?? "en";
-  const subject = getSubjectById(params.subjectId, language);
+  const subject = getSubjectById(params.subjectId, language, profile);
   const mode: TestMode = params.mode === "training" ? "training" : "quiz";
   const presetLevel = Math.min(Math.max(Number(params.level ?? 1), 1), GRADE_LEVEL_COUNT);
   const isCompetition = typeof params.competitionId === "string";
@@ -103,6 +104,7 @@ export default function SessionScreen() {
       : getDifficultyForLevel(presetLevel)
   );
   const [phase, setPhase] = useState<SessionPhase>("setup");
+  const [isEndingSession, setIsEndingSession] = useState(false);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<Array<string | null>>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -116,6 +118,9 @@ export default function SessionScreen() {
   const [activityTopicLabel, setActivityTopicLabel] = useState<string | null>(null);
   const [activityExitPolicy, setActivityExitPolicy] = useState<ClassroomExitPolicy>("warn_record");
   const [activityHasWrittenQuestions, setActivityHasWrittenQuestions] = useState(false);
+  const [activityReferenceMaterials, setActivityReferenceMaterials] = useState<ClassroomReferenceMaterial[]>([]);
+  const [referenceViewerOpen, setReferenceViewerOpen] = useState(false);
+  const [seenReferenceMaterialIds, setSeenReferenceMaterialIds] = useState<string[]>([]);
   const [skippedQuestionIds, setSkippedQuestionIds] = useState<string[]>([]);
   const [competitionChats, setCompetitionChats] = useState<CompetitionChatMessage[]>([]);
   const [competitionLiveProgress, setCompetitionLiveProgress] = useState<CompetitionLiveProgress[]>([]);
@@ -195,6 +200,7 @@ export default function SessionScreen() {
 
   useEffect(() => {
     isFinishingRef.current = false;
+    setIsEndingSession(false);
     initialTimedSessionSecondsRef.current = 0;
     sessionResultIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   }, [params.classroomActivityId, params.competitionId, params.subjectId, grade, mode, selectedLevel]);
@@ -514,6 +520,16 @@ export default function SessionScreen() {
             competitionMode: response.mode ?? pendingCompetitionResult.competitionMode,
             competitionPlacement: response.playerPosition ?? pendingCompetitionResult.competitionPlacement,
             competitionStandings: response.standings ?? pendingCompetitionResult.competitionStandings,
+            groupCompetitionId: response.groupCompetitionId ?? pendingCompetitionResult.groupCompetitionId,
+            groupCompetitionCode: response.groupCompetitionCode ?? pendingCompetitionResult.groupCompetitionCode,
+            groupCompetitionFormat: response.groupCompetitionFormat ?? pendingCompetitionResult.groupCompetitionFormat,
+            championshipRound: response.championshipRound ?? pendingCompetitionResult.championshipRound,
+            championshipStatus: response.championshipStatus ?? pendingCompetitionResult.championshipStatus,
+            championshipEliminated: response.championshipEliminated ?? pendingCompetitionResult.championshipEliminated,
+            championshipAdvanced: response.championshipAdvanced ?? pendingCompetitionResult.championshipAdvanced,
+            championshipWinnerId: response.championshipWinnerId ?? pendingCompetitionResult.championshipWinnerId,
+            championshipWinnerName: response.championshipWinnerName ?? pendingCompetitionResult.championshipWinnerName,
+            championshipNextRoundStartAt: response.championshipNextRoundStartAt ?? pendingCompetitionResult.championshipNextRoundStartAt,
           };
           await upsertResult(profile.id, finalResult);
           setPendingCompetitionResult(null);
@@ -579,6 +595,15 @@ export default function SessionScreen() {
   };
 
   const currentQuestion = useMemo(() => questions[currentIndex], [questions, currentIndex]);
+  const currentReferenceMaterial = useMemo(
+    () => activityReferenceMaterials.find((reference) => reference.id === currentQuestion?.referenceMaterialId) ?? null,
+    [activityReferenceMaterials, currentQuestion?.referenceMaterialId]
+  );
+  useEffect(() => {
+    if (phase !== "active" || !currentReferenceMaterial || seenReferenceMaterialIds.includes(currentReferenceMaterial.id)) return;
+    setSeenReferenceMaterialIds((current) => [...current, currentReferenceMaterial.id]);
+    setReferenceViewerOpen(true);
+  }, [currentReferenceMaterial, phase, seenReferenceMaterialIds]);
   const opponentProgress = useMemo(
     () => competitionLiveProgress.find((entry) => entry.playerId !== profile?.id),
     [competitionLiveProgress, profile?.id]
@@ -643,7 +668,11 @@ export default function SessionScreen() {
     let requestTopicId = resolvedTopic?.id;
     let requestTopicLabel = resolvedTopicLabel;
 
-    if (focusMode === "topic") {
+    // Classroom activities already contain the teacher's published questions and
+    // topic metadata. Do not run the personal-session topic picker validation
+    // before fetching them, because custom or multi-topic classroom assignments
+    // may not have a local topicId on the student's device.
+    if (focusMode === "topic" && !isClassroomActivity) {
       if (isCustomTopic) {
         const freshTopicValidation = validateTopicInput(subject, customTopicInput, language);
 
@@ -711,6 +740,9 @@ export default function SessionScreen() {
         setActivityTopicLabel(assignment.activity.topicLabel ?? null);
         setActivityExitPolicy(assignment.activity.exitPolicy ?? "warn_record");
         setActivityHasWrittenQuestions(nextQuestions.some((question) => question.type === "written"));
+        setActivityReferenceMaterials(assignment.referenceMaterials ?? []);
+        setReferenceViewerOpen(false);
+        setSeenReferenceMaterialIds([]);
         setSkippedQuestionIds([]);
         setQuestionSource("remote");
         setCompetitionChats([]);
@@ -936,7 +968,7 @@ export default function SessionScreen() {
 
   const finishSession = async (
     finalAnswers = answers,
-    completion: { autoSubmitted?: boolean; exitReason?: string } = {}
+    completion: { autoSubmitted?: boolean; exitReason?: string; skipEnrichment?: boolean } = {}
   ) => {
     if (!profile || questions.length === 0) {
       return;
@@ -947,6 +979,9 @@ export default function SessionScreen() {
     }
 
     isFinishingRef.current = true;
+    if (completion.exitReason === "user_quit") {
+      setIsEndingSession(true);
+    }
 
     const effectiveSubject =
       subject ??
@@ -976,7 +1011,7 @@ export default function SessionScreen() {
       `Move steadily and focus on accuracy first, then speed.`,
     ];
 
-    if (hasProAccess(subscriptionTier) && !isClassroomActivity) {
+    if (hasProAccess(subscriptionTier) && !isClassroomActivity && !completion.skipEnrichment) {
       try {
           feedback = await generateFeedback({
             score: score.score,
@@ -1052,6 +1087,16 @@ export default function SessionScreen() {
         result.competitionMode = competitionResult.mode;
         result.competitionPlacement = competitionResult.playerPosition;
         result.competitionStandings = competitionResult.standings;
+        result.groupCompetitionId = competitionResult.groupCompetitionId;
+        result.groupCompetitionCode = competitionResult.groupCompetitionCode;
+        result.groupCompetitionFormat = competitionResult.groupCompetitionFormat;
+        result.championshipRound = competitionResult.championshipRound;
+        result.championshipStatus = competitionResult.championshipStatus;
+        result.championshipEliminated = competitionResult.championshipEliminated;
+        result.championshipAdvanced = competitionResult.championshipAdvanced;
+        result.championshipWinnerId = competitionResult.championshipWinnerId;
+        result.championshipWinnerName = competitionResult.championshipWinnerName;
+        result.championshipNextRoundStartAt = competitionResult.championshipNextRoundStartAt;
 
         if (competitionResult.status === "submitted" || competitionResult.outcome === "pending") {
           setPendingCompetitionResult(result);
@@ -1097,8 +1142,19 @@ export default function SessionScreen() {
 
     result.aiStudyPlan = hasProAccess(subscriptionTier) ? studyPlan : studyPlan.slice(0, 2);
 
-    await appendResult(profile.id, result);
+    try {
+      await appendResult(profile.id, result);
+    } catch (error) {
+      isFinishingRef.current = false;
+      setIsEndingSession(false);
+      Alert.alert(
+        "Session could not end",
+        error instanceof Error ? error.message : "Your result could not be saved. Please try again."
+      );
+      return;
+    }
     isFinishingRef.current = false;
+    setIsEndingSession(false);
 
     if (isClassroomActivity && params.classroomActivityId) {
       router.replace({
@@ -1179,16 +1235,29 @@ export default function SessionScreen() {
   };
 
   const confirmQuitSession = () => {
-    if (isClassroomActivity || !["active", "review"].includes(activePhaseRef.current) || isFinishingRef.current) return;
+    if (isClassroomActivity || !["active", "review"].includes(phase) || isFinishingRef.current) return;
     const unanswered = answersRef.current.filter((answer) => !String(answer ?? "").trim()).length;
+    const message = unanswered > 0
+      ? `${unanswered} question(s) are unanswered. Your current answers will be scored and the session will end.`
+      : "Your current answers will be scored and the session will end.";
+    const quit = () => {
+      if (isFinishingRef.current) return;
+      void finishSession(answersRef.current, { exitReason: "user_quit", skipEnrichment: true });
+    };
+
+    if (Platform.OS === "web" && typeof globalThis.confirm === "function") {
+      if (globalThis.confirm(`Quit this session?\n\n${message}`)) {
+        quit();
+      }
+      return;
+    }
+
     Alert.alert(
       "Quit this session?",
-      unanswered > 0
-        ? `${unanswered} question(s) are unanswered. Your current answers will be scored and the session will end.`
-        : "Your current answers will be scored and the session will end.",
+      message,
       [
         { text: "Continue session", style: "cancel" },
-        { text: "Quit and finish", style: "destructive", onPress: () => void finishSession(answersRef.current, { exitReason: "user_quit" }) },
+        { text: "Quit and finish", style: "destructive", onPress: quit },
       ]
     );
   };
@@ -1554,7 +1623,17 @@ export default function SessionScreen() {
             <View style={styles.timerBadge}>
               <Text style={styles.timerText}>{mode === "quiz" ? `${timeLeft}s` : `${elapsed}s`}</Text>
             </View>
-            {!isClassroomActivity ? <Pressable accessibilityRole="button" style={styles.quitButton} onPress={confirmQuitSession}><Text style={styles.quitButtonText}>Quit</Text></Pressable> : null}
+            {!isClassroomActivity ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ disabled: isEndingSession }}
+                disabled={isEndingSession}
+                style={[styles.quitButton, isEndingSession ? styles.quitButtonDisabled : null]}
+                onPress={confirmQuitSession}
+              >
+                <Text style={styles.quitButtonText}>{isEndingSession ? "Ending..." : "Quit"}</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
 
@@ -1611,6 +1690,15 @@ export default function SessionScreen() {
           </View>
         ) : null}
         {currentQuestion?.image ? <Image source={{ uri: `data:${currentQuestion.image.mimeType};base64,${currentQuestion.image.dataBase64}` }} style={styles.questionImage} resizeMode="contain" accessibilityLabel={currentQuestion.image.altText ?? "Question illustration"}/> : null}
+        {currentReferenceMaterial ? (
+          <View style={styles.referenceNotice}>
+            <View style={styles.referenceNoticeTextWrap}>
+              <Text style={styles.referenceNoticeTitle}>{currentReferenceMaterial.title}</Text>
+              <Text style={styles.referenceNoticeText}>{currentReferenceMaterial.instructions ?? "Use the shared reference material to answer this question."}</Text>
+            </View>
+            <PrimaryButton label={currentReferenceMaterial.image && !currentReferenceMaterial.content ? "View diagram" : "View reference"} variant="secondary" onPress={() => setReferenceViewerOpen(true)} compact/>
+          </View>
+        ) : null}
         <MathText
           value={currentQuestion?.prompt}
           textStyle={styles.question}
@@ -1745,6 +1833,19 @@ export default function SessionScreen() {
             </View>
           </View>
         ) : null}
+        <Modal visible={referenceViewerOpen && Boolean(currentReferenceMaterial)} transparent animationType="slide" onRequestClose={() => setReferenceViewerOpen(false)}>
+          <View style={styles.referenceModalBackdrop}>
+            <View style={styles.referenceModalCard}>
+              <Text style={styles.referenceModalTitle}>{currentReferenceMaterial?.title}</Text>
+              {currentReferenceMaterial?.instructions ? <Text style={styles.referenceModalInstructions}>{currentReferenceMaterial.instructions}</Text> : null}
+              <ScrollView style={styles.referenceModalScroll} contentContainerStyle={styles.referenceModalContent}>
+                {currentReferenceMaterial?.image ? <Image source={{ uri: `data:${currentReferenceMaterial.image.mimeType};base64,${currentReferenceMaterial.image.dataBase64}` }} style={styles.referenceModalImage} resizeMode="contain" accessibilityLabel={currentReferenceMaterial.image.altText ?? currentReferenceMaterial.title}/> : null}
+                {currentReferenceMaterial?.content ? <Text style={styles.referenceModalText}>{currentReferenceMaterial.content}</Text> : null}
+              </ScrollView>
+              <PrimaryButton label="Return to question" onPress={() => setReferenceViewerOpen(false)}/>
+            </View>
+          </View>
+        </Modal>
         </View>
       </ScrollView>
     </AppBackground>
@@ -1993,6 +2094,9 @@ const styles = StyleSheet.create({
     color: "#B42318",
     fontWeight: "900",
   },
+  quitButtonDisabled: {
+    opacity: 0.65,
+  },
   countdownText: {
     color: palette.white,
     fontSize: 72,
@@ -2131,6 +2235,18 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     backgroundColor: "#F4F8FA",
   },
+  referenceNotice: { marginTop: 14, borderRadius: 16, borderWidth: 1, borderColor: "#BCD9DF", backgroundColor: "#EFF9FA", padding: 12, gap: 10 },
+  referenceNoticeTextWrap: { gap: 4 },
+  referenceNoticeTitle: { color: palette.navy, fontWeight: "900", fontSize: 16 },
+  referenceNoticeText: { color: palette.slate, lineHeight: 20 },
+  referenceModalBackdrop: { flex: 1, backgroundColor: "rgba(8,17,31,0.55)", justifyContent: "center", padding: 18 },
+  referenceModalCard: { maxHeight: "92%", borderRadius: 24, backgroundColor: palette.white, padding: 18, gap: 12, ...shadows.card },
+  referenceModalTitle: { color: palette.ink, fontSize: 24, fontWeight: "900" },
+  referenceModalInstructions: { color: palette.navy, fontWeight: "700", lineHeight: 21 },
+  referenceModalScroll: { flexGrow: 0 },
+  referenceModalContent: { gap: 14, paddingBottom: 8 },
+  referenceModalImage: { width: "100%", height: 360, borderRadius: 14, backgroundColor: "#F4F8FA" },
+  referenceModalText: { color: palette.ink, fontSize: 16, lineHeight: 25 },
   writtenAnswerCard: {
     marginTop: 18,
     gap: 10,

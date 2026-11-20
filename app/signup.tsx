@@ -31,6 +31,7 @@ import {
   waitForFirebaseAuthAccount,
 } from "../lib/firebase";
 import { t } from "../lib/i18n";
+import { rt } from "../lib/recent-i18n";
 import {
   completeVerifiedAuthentication,
   getContinuationRoute,
@@ -51,12 +52,13 @@ function GoogleSignupButton({
   onSuccess,
   onError,
   onLoadingChange,
+  language,
 }: {
   onSuccess: (idToken: string, accessToken?: string) => Promise<void>;
   onError: (message: string) => void;
   onLoadingChange: (loading: boolean) => void;
+  language: AppLanguage;
 }) {
-  const language = "en";
   const [googleLoading, setGoogleLoading] = useState(false);
   const isNativeFlow = isNativeGoogleSignInSupported();
   const [request, response, promptAsync] = !isNativeFlow
@@ -246,8 +248,8 @@ export default function SignupScreen() {
           <View style={styles.heroCard}>
             <Image source={signupLogos[appVariant.id]} style={styles.heroLogo} resizeMode="cover" />
             <Text style={styles.eyebrow}>{appVariant.appName}</Text>
-            <Text style={styles.title}>Start learning with Quiks</Text>
-            <Text style={styles.subtitle}>Create your account and continue your learning journey.</Text>
+            <Text style={styles.title}>{rt(language, "startLearning")}</Text>
+            <Text style={styles.subtitle}>{rt(language, "createJourney")}</Text>
           </View>
 
           <View style={styles.card}>
@@ -266,16 +268,17 @@ export default function SignupScreen() {
                   <TextInput value={password} onChangeText={setPassword} secureTextEntry placeholder={t(language, "enterPassword")} placeholderTextColor="#7E93A8" style={styles.input} returnKeyType="next" />
                   <Text style={styles.label}>{t(language, "confirmPassword")}</Text>
                   <TextInput value={confirmPassword} onChangeText={setConfirmPassword} secureTextEntry placeholder={t(language, "reEnterPassword")} placeholderTextColor="#7E93A8" style={styles.input} returnKeyType="done" />
-                  <Text style={styles.label}>School code or invitation (optional)</Text>
-                  <TextInput value={schoolCode} onChangeText={setSchoolCode} autoCapitalize="characters" placeholder="Enter code to join Quiks School" placeholderTextColor="#7E93A8" style={styles.input} />
+                  <Text style={styles.label}>{rt(language, "schoolCodeOptional")}</Text>
+                  <TextInput value={schoolCode} onChangeText={setSchoolCode} autoCapitalize="characters" placeholder={rt(language, "enterSchoolCode")} placeholderTextColor="#7E93A8" style={styles.input} />
                   <PrimaryButton label={t(language, "signUp")} onPress={handleSignup} loading={loading} />
-                  <PrimaryButton label="Back to sign-up options" variant="ghost" onPress={() => { setShowEmailForm(false); setAuthFeedback(null); }} />
+                  <PrimaryButton label={rt(language, "backSignupOptions")} variant="ghost" onPress={() => { setShowEmailForm(false); setAuthFeedback(null); }} />
                 </>
               ) : (
                 <>
-                  <PrimaryButton label="Create an Account" onPress={() => { setShowEmailForm(true); setAuthFeedback(null); }} />
+                  <PrimaryButton label={rt(language, "createAccount")} onPress={() => { setShowEmailForm(true); setAuthFeedback(null); }} />
                   {hasGoogleConfig ? (
                     <GoogleSignupButton
+                      language={language}
                       onLoadingChange={setGoogleLoading}
                       onError={reportAuthError}
                       onSuccess={async (idToken, accessToken) => {
@@ -316,8 +319,8 @@ export default function SignupScreen() {
           </View>
           <AuthProgressOverlay
             visible={loading || googleLoading}
-            title={googleLoading ? "Connecting with Google" : "Creating your account"}
-            message={googleLoading ? "Securely confirming your Google account and preparing Quiks…" : "Creating your secure Quiks account…"}
+            title={googleLoading ? rt(language, "connectingGoogle") : rt(language, "creatingAccount")}
+            message={googleLoading ? rt(language, "confirmingGoogle") : rt(language, "creatingSecureAccount")}
           />
     </AppBackground>
   );

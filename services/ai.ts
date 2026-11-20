@@ -18,6 +18,8 @@ import type {
   ClassroomActivityDuplicateRequest,
   ClassroomActivityListRequest,
   ClassroomActivityListResponse,
+  ClassroomExternalResultsCreateRequest,
+  ClassroomExternalResultsCreateResponse,
   ClassroomActivityUpdateRequest,
   ClassroomActivitySubmitRequest,
   ClassroomActivitySubmitResponse,
@@ -64,6 +66,10 @@ import type {
   CompetitionJoinResponse,
   CompetitionChallengeAcceptRequest,
   CompetitionChallengeAcceptResponse,
+  CompetitionChampionshipEnterRequest,
+  CompetitionChampionshipEnterResponse,
+  CompetitionChampionshipInterestRequest,
+  CompetitionChampionshipInterestResponse,
   CompetitionChallengeCreatorDecisionRequest,
   CompetitionChallengeCreatorDecisionResponse,
   CompetitionChatSendRequest,
@@ -376,6 +382,7 @@ export async function createSchool(request: SchoolCreateRequest): Promise<School
 export function getSchoolAcademicPackages(schoolId: string): Promise<{
   packages: Array<{ code: import("../types/app").SchoolAcademicPackageCode; name: string; description: string }>;
   grants: import("../types/app").SchoolAcademicGrant[];
+  school?: import("../types/app").SchoolSummary;
 }> {
   return postJson("/school/owner/academic/packages", { schoolId });
 }
@@ -405,6 +412,7 @@ export async function updateSchoolRecord(request: import("../types/app").SchoolO
     schoolId: request.schoolId,
     licence: request.patch.licence,
     name: request.patch.name,
+    administratorEmail: request.patch.administratorEmail,
   });
 }
 
@@ -520,6 +528,22 @@ export async function createSchoolTimetable(request: { schoolId: string; name: s
 
 export async function createSchoolTimetableEntry(request: { schoolId: string; timetableId: string; subject?: string; title: string; startsAt: string; endsAt: string; location?: string }): Promise<{ id: string }> {
   return postJson("/school/admin/operations/timetable-entry-create", request);
+}
+
+export async function generateSchoolLessonTimetable(request: import("../types/app").SchoolLessonTimetableCreateRequest): Promise<{ id: string }> {
+  return postJson("/school/admin/operations/lesson-timetable-generate", request);
+}
+
+export async function updateSchoolLessonTimetable(request: { schoolId: string; timetableId: string; plan: import("../types/app").SchoolLessonTimetablePlan }): Promise<{ id: string }> {
+  return postJson("/school/admin/operations/lesson-timetable-update", request);
+}
+
+export async function generateSchoolExamTimetable(request: import("../types/app").SchoolExamTimetableCreateRequest): Promise<{ id: string }> {
+  return postJson("/school/admin/operations/exam-timetable-generate", request);
+}
+
+export async function updateSchoolExamTimetable(request: { schoolId: string; timetableId: string; plan: import("../types/app").SchoolExamTimetablePlan }): Promise<{ id: string }> {
+  return postJson("/school/admin/operations/exam-timetable-update", request);
 }
 
 export async function exportSchoolAdministrationData(schoolId: string): Promise<{ filename: string; content: string }> {
@@ -1081,6 +1105,28 @@ export async function generateCoachPlan(request: CoachPlanRequest): Promise<stri
   ];
 }
 
+export async function generateCreatedCourseMetadata(
+  request: import("../types/app").CreatedCourseMetadataRequest
+): Promise<import("../types/app").CreatedCourseMetadataResponse> {
+  if (apiUrl && aiMode !== "demo") {
+    try {
+      return await postJson("/courses/metadata", withVariantMeta(request));
+    } catch {
+      // Keep personal course creation available if AI metadata generation is temporarily unavailable.
+    }
+  }
+  const suppliedTopics = request.subtitle
+    ?.split(/[,;]+/)
+    .map((topic) => topic.trim())
+    .filter(Boolean) ?? [];
+  return {
+    subtitle: request.subtitle?.trim() || "Foundations, methods, applications, and specialist branches",
+    description: `A personalized course covering the foundations, methods, applications, and major branches of ${request.title.trim()}.`,
+    topics: suppliedTopics.length ? suppliedTopics : ["Foundations", "Core methods", "Applications", "Specialist branches"],
+    icon: "book-education-outline",
+  };
+}
+
 export async function generateBreather(request: BreatherRequest): Promise<BreatherContent> {
   if (apiUrl && aiMode !== "demo") {
     const response = await postJson<Record<string, unknown>, { breather: BreatherContent }>(
@@ -1167,6 +1213,18 @@ export async function acceptCompetitionChallenge(
   return postJson("/competition/challenge/accept", withVariantMeta(request));
 }
 
+export async function joinCompetitionChampionship(
+  request: CompetitionChampionshipInterestRequest
+): Promise<CompetitionChampionshipInterestResponse> {
+  return postJson("/competition/challenge/championship/join", withVariantMeta(request));
+}
+
+export async function enterCompetitionChampionship(
+  request: CompetitionChampionshipEnterRequest
+): Promise<CompetitionChampionshipEnterResponse> {
+  return postJson("/competition/challenge/championship/enter", withVariantMeta(request));
+}
+
 export async function decideCompetitionChallengeAsCreator(
   request: CompetitionChallengeCreatorDecisionRequest
 ): Promise<CompetitionChallengeCreatorDecisionResponse> {
@@ -1250,7 +1308,7 @@ export async function manageSchoolTeacherClass(action: "claim" | "student-code",
 export async function listSchoolClasses(schoolId: string): Promise<{ classes: import("../types/school-classrooms").SchoolClassRecord[] }> {
   return postJson("/school/admin/classes/list", { schoolId });
 }
-export async function createSchoolClass(request: { schoolId: string; className: string; appVariant: string; teacherMembershipId: string; codePolicy: "shared" | "teacher_generated" }): Promise<{ classroom: import("../types/school-classrooms").SchoolClassRecord }> {
+export async function createSchoolClass(request: { schoolId: string; className: string; appVariant: string; teacherMembershipId: string; codePolicy: "shared" | "teacher_generated"; subject?: { id: string; name: string } | null }): Promise<{ classroom: import("../types/school-classrooms").SchoolClassRecord }> {
   return postJson("/school/admin/classes/create", request);
 }
 export async function linkSchoolClass(schoolId: string, classCode: string) {
@@ -1258,6 +1316,9 @@ export async function linkSchoolClass(schoolId: string, classCode: string) {
 }
 export async function getSchoolClassDetails(schoolId: string, classId: string): Promise<import("../types/school-classrooms").SchoolClassDetails> {
   return postJson("/school/admin/classes/details", { schoolId, classId });
+}
+export async function reviewSchoolClassActivity(request: { schoolId: string; classId: string; activityId: string; decision: "approve" | "approve_and_publish" | "request_changes"; comment?: string }) {
+  return postJson("/school/admin/classes/review-activity", request);
 }
 
 export async function createClassroomClass(
@@ -1347,6 +1408,12 @@ export async function createClassroomAssignment(
   return postJson("/classroom/assignments/create", withVariantMeta(request));
 }
 
+export async function createClassroomExternalResults(
+  request: ClassroomExternalResultsCreateRequest
+): Promise<ClassroomExternalResultsCreateResponse> {
+  return postJson("/classroom/assignments/manual-results", withVariantMeta(request));
+}
+
 export async function duplicateClassroomActivity(
   request: ClassroomActivityDuplicateRequest
 ): Promise<ClassroomActivityCreateResponse> {
@@ -1423,6 +1490,10 @@ export async function updateClassroomActivity(
   request: ClassroomActivityUpdateRequest
 ): Promise<ClassroomActivityCreateResponse> {
   return postJson("/classroom/assignments/update", withVariantMeta(request));
+}
+
+export async function publishApprovedClassroomActivity(request: { teacherProfile: import("../types/app").UserProfile; activityId: string }): Promise<ClassroomActivityCreateResponse> {
+  return postJson("/classroom/assignments/publish-approved", withVariantMeta(request));
 }
 
 export async function listClassroomActivities(

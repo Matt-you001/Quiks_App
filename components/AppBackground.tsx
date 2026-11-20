@@ -47,7 +47,12 @@ export function AppBackground({ children, scroll = true, webContentWidth = "stan
     <LinearGradient colors={[palette.gradientTop, palette.gradientMid, palette.gradientBottom]} style={styles.fill}>
       <SafeAreaView style={styles.fill}>
         {scroll ? (
-          <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+          <ScrollView
+            nativeID={Platform.OS === "web" ? "quiks-page-scroll" : undefined}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={Platform.OS === "web"}
+            persistentScrollbar={Platform.OS === "web"}
+          >
             {content}
           </ScrollView>
         ) : (

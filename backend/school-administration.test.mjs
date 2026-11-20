@@ -3,6 +3,8 @@ import test from "node:test";
 import { buildAcademicPackageEntitlements, buildAdministrationLicenceEntitlement, configuredAcademicPackageCodes, SCHOOL_ADMIN_MODULES, SCHOOL_ACADEMIC_PACKAGES } from "./school-admin-grants.mjs";
 import { POSTGRES_MIGRATIONS } from "./postgres-migrations.mjs";
 
+const migrationSql = POSTGRES_MIGRATIONS.map((migration) => migration.sql).join("\n");
+
 test("administration modules are separate, bounded licence features", () => {
   assert.deepEqual(SCHOOL_ADMIN_MODULES.map((module) => module.code), [
     "operations.foundation",
@@ -55,9 +57,8 @@ test("school renewal preserves configured academic packages even after their for
 });
 
 test("school-controlled sensitive collection options default off", () => {
-  const sql = POSTGRES_MIGRATIONS.at(-1).sql;
   for (const setting of ["studentPhotograph", "staffPhotograph", "birthCertificate", "identityDocument", "medicalDocument"]) {
-    assert.match(sql, new RegExp(`\\"${setting}\\": false`));
+    assert.match(migrationSql, new RegExp(`\\"${setting}\\": false`));
   }
 });
 
@@ -73,16 +74,14 @@ test("administration licence status is independent of academic package status", 
 });
 
 test("transport schema supports uniform and varying route prices", () => {
-  const sql = POSTGRES_MIGRATIONS.at(-1).sql;
-  assert.match(sql, /transport_pricing_mode IN \('uniform', 'varying'\)/);
-  assert.match(sql, /uniform_route_price_minor/);
-  assert.match(sql, /price_minor/);
-  assert.match(sql, /price_minor IS NULL OR price_minor >= 0/);
+  assert.match(migrationSql, /transport_pricing_mode IN \('uniform', 'varying'\)/);
+  assert.match(migrationSql, /uniform_route_price_minor/);
+  assert.match(migrationSql, /price_minor/);
+  assert.match(migrationSql, /price_minor IS NULL OR price_minor >= 0/);
 });
 
 test("sensitive administrative permissions are explicit", () => {
-  const sql = POSTGRES_MIGRATIONS.at(-1).sql;
   for (const permission of ["administrators.manage", "attendance.amend", "sensitive_records.view", "school.export_all", "people.archive"]) {
-    assert.match(sql, new RegExp(permission.replace(".", "\\.")));
+    assert.match(migrationSql, new RegExp(permission.replace(".", "\\.")));
   }
 });

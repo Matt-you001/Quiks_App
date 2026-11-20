@@ -14,7 +14,10 @@ Add these values to your local `.env`:
 
 ```env
 OPENAI_API_KEY=your_openai_key_here
-OPENAI_MODEL=gpt-4.1-mini
+OPENAI_MODEL=gpt-6-luna
+OPENAI_REASONING_EFFORT=low
+OPENAI_QUESTION_MODEL=gpt-6-luna
+OPENAI_QUESTION_REASONING_EFFORT=low
 OPENAI_IMAGE_MODEL=gpt-image-2
 OPENAI_VERIFIER_MODEL=gpt-5.6-terra
 OPENAI_VERIFIER_REASONING_EFFORT=medium
@@ -29,7 +32,7 @@ EXPO_PUBLIC_AI_API_URL=http://YOUR_COMPUTER_LAN_IP:8787
 
 Replace `YOUR_COMPUTER_LAN_IP` with the IP address of the machine running the proxy, for example `192.168.1.127`.
 
-The first model generates extra candidates. The verifier independently solves them and only high-confidence, unambiguous questions with an accurate explanation are returned. If verification fails, the app falls back to its reviewed local question bank. Do not expose `OPENAI_API_KEY` in Expo public environment variables.
+GPT-6 Luna handles the high-volume generation workloads with low reasoning effort. The generator creates extra candidates, then the verifier independently solves them and only high-confidence, unambiguous questions with an accurate explanation are returned. If verification fails, the app falls back to its reviewed local question bank. Do not expose `OPENAI_API_KEY` or any other backend model setting in Expo public environment variables.
 
 `OPENAI_IMAGE_MODEL` enables optional illustrations during Deep lesson-note refinement. Quiks first decides whether a real visual is instructionally necessary and generates at most two images per refinement request. Minimal and Rich refinement never call the image model. Removing or leaving this variable empty disables generated images without disabling lesson-note refinement.
 

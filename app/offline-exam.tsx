@@ -1,6 +1,6 @@
 import { router } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, AppState, BackHandler, Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Alert, AppState, BackHandler, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
@@ -21,6 +21,8 @@ import {
 } from "../lib/offline-exams";
 import { readAppState } from "../lib/storage";
 import { palette, shadows } from "../lib/theme";
+import { rt } from "../lib/recent-i18n";
+import { useAppLanguage } from "../lib/use-app-language";
 import { recordClassroomActivitySecurityEvent, submitClassroomActivity } from "../services/ai";
 import type { OfflineExamPayload, OfflineExamStudentQuestion, UserProfile } from "../types/app";
 
@@ -53,6 +55,7 @@ async function shareText(filename: string, content: string) {
 }
 
 export default function OfflineExamPlayerScreen() {
+  const language = useAppLanguage();
   const [packages, setPackages] = useState<StoredOfflineExamPackage[]>([]);
   const [selectedStored, setSelectedStored] = useState<StoredOfflineExamPackage | null>(null);
   const [pendingEnvelope, setPendingEnvelope] = useState("");
@@ -65,6 +68,8 @@ export default function OfflineExamPlayerScreen() {
   const [questionIndex, setQuestionIndex] = useState(0);
   const [remainingSeconds, setRemainingSeconds] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [seenReferenceIds, setSeenReferenceIds] = useState<string[]>([]);
   const submittingRef = useRef(false);
 
   async function refresh() {
@@ -120,11 +125,36 @@ export default function OfflineExamPlayerScreen() {
 
   const questions = useMemo(() => {
     if (!payload) return [];
-    const ordered = payload.questionOrderMode === "shuffled" ? shuffled(payload.questions, `${payload.packageId}:${candidateNumber}`) : payload.questions;
+    let ordered = payload.questions;
+    if (payload.questionOrderMode === "shuffled") {
+      const units: Array<{ key: string; questions: OfflineExamStudentQuestion[] }> = [];
+      const referenceUnits = new Map<string, { key: string; questions: OfflineExamStudentQuestion[] }>();
+      payload.questions.forEach((question, index) => {
+        const referenceId = String(question.referenceMaterialId ?? "").trim();
+        if (!referenceId) {
+          units.push({ key: `question:${question.id}:${index}`, questions: [question] });
+          return;
+        }
+        let unit = referenceUnits.get(referenceId);
+        if (!unit) {
+          unit = { key: `reference:${referenceId}`, questions: [] };
+          referenceUnits.set(referenceId, unit);
+          units.push(unit);
+        }
+        unit.questions.push(question);
+      });
+      ordered = shuffled(units, `${payload.packageId}:${candidateNumber}:units`).flatMap((unit) => unit.questions);
+    }
     return ordered.map((question) => payload.randomizeOptions && question.type === "objective" ? { ...question, options: shuffled(question.options, `${payload.packageId}:${candidateNumber}:${question.id}`) } : question);
   }, [payload, candidateNumber]);
   const currentQuestion = questions[questionIndex];
   const currentAnswer = attempt?.answers.find((entry) => entry.questionId === currentQuestion?.id)?.answer ?? "";
+  const currentReference = payload?.referenceMaterials?.find((reference) => reference.id === currentQuestion?.referenceMaterialId) ?? null;
+  useEffect(() => {
+    if (!attempt || attempt.status !== "in_progress" || !currentReference || seenReferenceIds.includes(currentReference.id)) return;
+    setSeenReferenceIds((current) => [...current, currentReference.id]);
+    setReferenceOpen(true);
+  }, [attempt?.attemptId, attempt?.status, currentReference, seenReferenceIds]);
 
   async function pickPackage() {
     const result = await DocumentPicker.getDocumentAsync({ type: ["application/json", "application/octet-stream", "*/*"], copyToCacheDirectory: true, multiple: false });
@@ -139,7 +169,7 @@ export default function OfflineExamPlayerScreen() {
       const opened = await openOfflineExamPackage(envelope, activationCode);
       if (opened.deploymentFormat === "exam_hub") throw new Error("This package is for the separate Quiks Exam Hub on the school's local network.");
       if (opened.deploymentFormat === "printable_pdf") throw new Error("This package is configured as a printable paper. The teacher should print it from the activity results page.");
-      await saveOfflineExamPackage(opened, envelope); setPayload(opened); setCandidateName(profile?.name ?? candidateName); setCandidateNumber(profile?.quiksId ?? candidateNumber);
+      await saveOfflineExamPackage(opened, envelope); setPayload(opened); setSeenReferenceIds([]); setReferenceOpen(false); setCandidateName(profile?.name ?? candidateName); setCandidateNumber(profile?.quiksId ?? candidateNumber);
       const resumable = (await listOfflineExamAttempts()).find((entry) => entry.packageId === opened.packageId && entry.status === "in_progress");
       if (resumable) { setAttempt(resumable); setCandidateName(resumable.candidateName); setCandidateNumber(resumable.candidateNumber); }
       await refresh();
@@ -182,15 +212,30 @@ export default function OfflineExamPlayerScreen() {
     } finally { submittingRef.current = false; }
   }
 
-  if (payload && attempt?.status === "in_progress" && currentQuestion) return <AppBackground scroll={false}><View style={styles.examHeader}><Text style={styles.examTitle}>{payload.title}</Text><Text style={styles.timer}>{Math.floor(remainingSeconds / 60)}:{String(remainingSeconds % 60).padStart(2, "0")}</Text></View><ScrollView contentContainerStyle={styles.examContent}><View style={styles.card}><Text style={styles.meta}>Question {questionIndex + 1} of {questions.length}{payload.showQuestionPoints ? ` · ${currentQuestion.points} mark${currentQuestion.points === 1 ? "" : "s"}` : ""}</Text><Text style={styles.question}>{currentQuestion.prompt}</Text>{currentQuestion.image ? <Image source={{ uri: `data:${currentQuestion.image.mimeType};base64,${currentQuestion.image.dataBase64}` }} style={styles.image} resizeMode="contain"/> : null}{currentQuestion.type === "written" ? <TextInput value={currentAnswer} onChangeText={(value) => void answerQuestion(currentQuestion, value)} multiline placeholder="Write your answer" style={[styles.input, styles.answerBox]}/> : currentQuestion.options.map((option) => <Pressable key={option} style={[styles.option, currentAnswer === option && styles.optionSelected]} onPress={() => void answerQuestion(currentQuestion, option)}><Text style={styles.optionText}>{option}</Text></Pressable>)}<View style={styles.row}><PrimaryButton label="Previous" variant="secondary" disabled={questionIndex === 0 || payload.navigationMode === "linear"} onPress={() => setQuestionIndex((index) => Math.max(0, index - 1))}/><PrimaryButton label={questionIndex === questions.length - 1 ? "Submit examination" : "Next"} onPress={() => questionIndex === questions.length - 1 ? void finishAttempt(false) : setQuestionIndex((index) => Math.min(questions.length - 1, index + 1))}/></View></View></ScrollView></AppBackground>;
+  if (payload && attempt?.status === "in_progress" && currentQuestion) return (
+    <AppBackground scroll={false}>
+      <View style={styles.examHeader}><Text style={styles.examTitle}>{payload.title}</Text><Text style={styles.timer}>{Math.floor(remainingSeconds / 60)}:{String(remainingSeconds % 60).padStart(2, "0")}</Text></View>
+      <ScrollView contentContainerStyle={styles.examContent}>
+        <View style={styles.card}>
+          <Text style={styles.meta}>{rt(language, "questionOf", { current: questionIndex + 1, total: questions.length })}{payload.showQuestionPoints ? ` · ${currentQuestion.points}` : ""}</Text>
+          {currentReference ? <View style={styles.referenceNotice}><Text style={styles.savedTitle}>{currentReference.title}</Text><Text style={styles.meta}>{currentReference.instructions ?? "Use the shared reference material to answer this question."}</Text><PrimaryButton label={currentReference.image && !currentReference.content ? "View diagram" : "View reference"} variant="secondary" onPress={() => setReferenceOpen(true)}/></View> : null}
+          <Text style={styles.question}>{currentQuestion.prompt}</Text>
+          {currentQuestion.image ? <Image source={{ uri: `data:${currentQuestion.image.mimeType};base64,${currentQuestion.image.dataBase64}` }} style={styles.image} resizeMode="contain"/> : null}
+          {currentQuestion.type === "written" ? <TextInput value={currentAnswer} onChangeText={(value) => void answerQuestion(currentQuestion, value)} multiline placeholder={rt(language, "writeAnswer")} style={[styles.input, styles.answerBox]}/> : currentQuestion.options.map((option) => <Pressable key={option} style={[styles.option, currentAnswer === option && styles.optionSelected]} onPress={() => void answerQuestion(currentQuestion, option)}><Text style={styles.optionText}>{option}</Text></Pressable>)}
+          <View style={styles.row}><PrimaryButton label={rt(language, "previous")} variant="secondary" disabled={questionIndex === 0 || payload.navigationMode === "linear"} onPress={() => setQuestionIndex((index) => Math.max(0, index - 1))}/><PrimaryButton label={questionIndex === questions.length - 1 ? rt(language, "submitExam") : rt(language, "next")} onPress={() => questionIndex === questions.length - 1 ? void finishAttempt(false) : setQuestionIndex((index) => Math.min(questions.length - 1, index + 1))}/></View>
+        </View>
+      </ScrollView>
+      <Modal visible={referenceOpen && Boolean(currentReference)} transparent animationType="slide" onRequestClose={() => setReferenceOpen(false)}><View style={styles.modalBackdrop}><View style={styles.modalCard}><Text style={styles.heading}>{currentReference?.title}</Text>{currentReference?.instructions ? <Text style={styles.meta}>{currentReference.instructions}</Text> : null}<ScrollView contentContainerStyle={styles.referenceContent}>{currentReference?.image ? <Image source={{ uri: `data:${currentReference.image.mimeType};base64,${currentReference.image.dataBase64}` }} style={styles.referenceImage} resizeMode="contain"/> : null}{currentReference?.content ? <Text style={styles.referenceText}>{currentReference.content}</Text> : null}</ScrollView><PrimaryButton label="Return to question" onPress={() => setReferenceOpen(false)}/></View></View></Modal>
+    </AppBackground>
+  );
 
-  return <AppBackground><View style={styles.hero}><Text style={styles.heroTitle}>Quiks Exam Player</Text><Text style={styles.heroCopy}>Import and sit signed offline examinations. Student questions remain encrypted until a proctor enters the activation code.</Text></View>
-    <View style={styles.card}><Text style={styles.heading}>Import examination</Text><PrimaryButton label="Choose .qexam file" onPress={() => void pickPackage()}/>{pendingEnvelope ? <Text style={styles.success}>Package selected. Enter the activation code to verify and open it.</Text> : null}</View>
-    {!!packages.length && <View style={styles.card}><Text style={styles.heading}>Examinations on this device</Text>{packages.map((entry) => <Pressable key={entry.packageId} style={styles.saved} onPress={() => { setSelectedStored(entry); setPendingEnvelope(""); setPayload(null); setActivationCode(""); }}><Text style={styles.savedTitle}>{entry.title}</Text><Text style={styles.meta}>{entry.className} · {entry.subjectName} · expires {new Date(entry.expiresAt).toLocaleString()}</Text></Pressable>)}</View>}
-    {(pendingEnvelope || selectedStored) && !payload ? <View style={styles.card}><Text style={styles.heading}>Proctor activation</Text><TextInput value={activationCode} onChangeText={setActivationCode} secureTextEntry autoCapitalize="characters" placeholder="Activation code" style={styles.input}/><PrimaryButton label="Verify and open package" loading={busy} onPress={() => void unlock()}/></View> : null}
-    {payload && !attempt ? <View style={styles.card}><Text style={styles.heading}>{payload.title}</Text><Text style={styles.meta}>{payload.className} · {payload.subjectName} · {payload.durationMinutes} minutes</Text><Text>{payload.instructions || "Follow the school's examination instructions."}</Text><TextInput value={candidateName} editable={!profile} onChangeText={setCandidateName} placeholder="Candidate name" style={styles.input}/><TextInput value={candidateNumber} editable={!profile} onChangeText={setCandidateNumber} placeholder="Candidate number" style={styles.input}/><PrimaryButton label={payload.responseMode === "paper" ? "Open question paper" : "Start examination"} onPress={() => void startAttempt()}/></View> : null}
-    {payload && attempt && attempt.status !== "in_progress" ? <View style={styles.card}><Text style={styles.heading}>Attempt completed</Text><Text style={styles.success}>{attempt.status === "synced" ? "Submitted successfully to Quiks." : attempt.status === "pending_sync" ? "Saved securely and awaiting Quiks synchronization." : "Saved locally for the school."}</Text>{payload.allowLocalResponseExport ? <PrimaryButton label="Export local response" onPress={() => void shareText(offlineResponseFilename(payload, attempt), serializeOfflineResponse(payload, attempt))}/> : null}<PrimaryButton label="Back to packages" variant="secondary" onPress={() => { setPayload(null); setAttempt(null); setSelectedStored(null); setPendingEnvelope(""); }}/></View> : null}
-    <PrimaryButton label="Back" variant="ghost" onPress={() => router.back()}/>
+  return <AppBackground><View style={styles.hero}><Text style={styles.heroTitle}>{rt(language, "examPlayer")}</Text><Text style={styles.heroCopy}>{rt(language, "examPlayerHint")}</Text></View>
+    <View style={styles.card}><Text style={styles.heading}>{rt(language, "importExam")}</Text><PrimaryButton label={rt(language, "chooseExamFile")} onPress={() => void pickPackage()}/>{pendingEnvelope ? <Text style={styles.success}>{rt(language, "packageSelected")}</Text> : null}</View>
+    {!!packages.length && <View style={styles.card}><Text style={styles.heading}>{rt(language, "examsOnDevice")}</Text>{packages.map((entry) => <Pressable key={entry.packageId} style={styles.saved} onPress={() => { setSelectedStored(entry); setPendingEnvelope(""); setPayload(null); setActivationCode(""); }}><Text style={styles.savedTitle}>{entry.title}</Text><Text style={styles.meta}>{entry.className} · {entry.subjectName} · {rt(language, "expires")} {new Date(entry.expiresAt).toLocaleString()}</Text></Pressable>)}</View>}
+    {(pendingEnvelope || selectedStored) && !payload ? <View style={styles.card}><Text style={styles.heading}>{rt(language, "proctorActivation")}</Text><TextInput value={activationCode} onChangeText={setActivationCode} secureTextEntry autoCapitalize="characters" placeholder={rt(language, "activationCode")} style={styles.input}/><PrimaryButton label={rt(language, "verifyOpenPackage")} loading={busy} onPress={() => void unlock()}/></View> : null}
+    {payload && !attempt ? <View style={styles.card}><Text style={styles.heading}>{payload.title}</Text><Text style={styles.meta}>{payload.className} · {payload.subjectName} · {payload.durationMinutes}</Text><Text>{payload.instructions || ""}</Text><TextInput value={candidateName} editable={!profile} onChangeText={setCandidateName} placeholder={rt(language, "candidateName")} style={styles.input}/><TextInput value={candidateNumber} editable={!profile} onChangeText={setCandidateNumber} placeholder={rt(language, "candidateNumber")} style={styles.input}/><PrimaryButton label={payload.responseMode === "paper" ? rt(language, "openQuestionPaper") : rt(language, "startExam")} onPress={() => void startAttempt()}/></View> : null}
+    {payload && attempt && attempt.status !== "in_progress" ? <View style={styles.card}><Text style={styles.heading}>{rt(language, "attemptCompleted")}</Text>{payload.allowLocalResponseExport ? <PrimaryButton label={rt(language, "exportLocalResponse")} onPress={() => void shareText(offlineResponseFilename(payload, attempt), serializeOfflineResponse(payload, attempt))}/> : null}<PrimaryButton label={rt(language, "backToPackages")} variant="secondary" onPress={() => { setPayload(null); setAttempt(null); setSelectedStored(null); setPendingEnvelope(""); }}/></View> : null}
+    <PrimaryButton label={rt(language, "back")} variant="ghost" onPress={() => router.back()}/>
   </AppBackground>;
 }
 
@@ -201,4 +246,10 @@ const styles = StyleSheet.create({
   saved: { borderWidth: 1, borderColor: "#DDE8ED", borderRadius: 14, padding: 13, gap: 4 }, savedTitle: { color: palette.navy, fontWeight: "900", fontSize: 17 },
   examHeader: { backgroundColor: palette.navy, padding: 18, flexDirection: "row", justifyContent: "space-between", alignItems: "center" }, examTitle: { color: "white", fontWeight: "900", fontSize: 18, flex: 1 }, timer: { color: "white", fontWeight: "900", fontSize: 20 },
   examContent: { padding: 18 }, question: { color: palette.ink, fontSize: 20, lineHeight: 29, fontWeight: "700" }, image: { width: "100%", height: 260 }, option: { borderWidth: 1, borderColor: "#CBDDE4", borderRadius: 14, padding: 14 }, optionSelected: { borderColor: palette.navy, backgroundColor: "#E7F5F6" }, optionText: { color: palette.ink, fontSize: 16 }, answerBox: { minHeight: 150, textAlignVertical: "top" }, row: { flexDirection: "row", flexWrap: "wrap", gap: 10, justifyContent: "space-between" },
+  referenceNotice: { borderWidth: 1, borderColor: "#BCD9DF", borderRadius: 14, padding: 12, gap: 7, backgroundColor: "#EFF9FA" },
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(8,17,31,0.55)", justifyContent: "center", padding: 18 },
+  modalCard: { maxHeight: "92%", borderRadius: 22, backgroundColor: "white", padding: 18, gap: 12, ...shadows.card },
+  referenceContent: { gap: 14, paddingBottom: 8 },
+  referenceImage: { width: "100%", height: 360, borderRadius: 14, backgroundColor: "#F4F8FA" },
+  referenceText: { color: palette.ink, fontSize: 16, lineHeight: 25 },
 });

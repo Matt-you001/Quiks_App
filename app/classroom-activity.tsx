@@ -38,6 +38,13 @@ function formatSubmissionTime(timestamp?: number) {
   }).replace(/\s/g, "").toLowerCase();
 }
 
+function formatMark(value?: number) {
+  const numericValue = Number(value ?? 0);
+  return Number.isInteger(numericValue)
+    ? String(numericValue)
+    : numericValue.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+}
+
 function getAverageScore(submissions: ClassroomSubmissionSummary[]) {
   if (submissions.length === 0) {
     return 0;
@@ -156,8 +163,9 @@ export default function ClassroomActivityScreen() {
 
   async function printQuestionPaper() {
     if (!details) return;
+    const references = (details.referenceMaterials ?? []).map((reference, index) => `<section class="reference"><h2>Reference ${index + 1}: ${escapeHtml(reference.title)}</h2>${reference.instructions ? `<p><strong>${escapeHtml(reference.instructions)}</strong></p>` : ""}${reference.content ? `<div class="reference-text">${escapeHtml(reference.content).replace(/\n/g, "<br/>")}</div>` : ""}${reference.image ? `<img src="data:${reference.image.mimeType};base64,${reference.image.dataBase64}" alt="${escapeHtml(reference.image.altText || reference.title)}"/>` : ""}<p>Use for question(s): ${escapeHtml((reference.linkedQuestionIds ?? []).map((id) => details.questions.findIndex((question) => question.id === id) + 1).filter((number) => number > 0).join(", "))}</p></section>`).join("");
     const questions = details.questions.map((question, index) => `<section><h3>${index + 1}. ${escapeHtml(question.prompt)} ${details.activity.offlineConfiguration?.showQuestionPoints !== false ? `<span>(${escapeHtml(question.points ?? 1)} mark${Number(question.points ?? 1) === 1 ? "" : "s"})</span>` : ""}</h3>${question.image ? `<img src="data:${question.image.mimeType};base64,${question.image.dataBase64}" alt="${escapeHtml(question.image.altText || "Question illustration")}"/>` : ""}${question.type === "written" ? `<div class="answer"></div>` : `<ol type="A">${question.options.map((option) => `<li>${escapeHtml(option)}</li>`).join("")}</ol>`}</section>`).join("");
-    await Print.printAsync({ html: `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A4;margin:18mm}body{font-family:Arial,sans-serif;color:#172b35}header{text-align:center;border-bottom:2px solid #172b35;margin-bottom:22px}section{break-inside:avoid;margin:18px 0}h3{font-size:14px}h3 span{float:right;font-weight:normal}img{max-width:80%;max-height:280px;display:block;margin:12px auto}.answer{height:120px;border-bottom:1px dotted #888}li{margin:7px}</style></head><body><header><h1>${escapeHtml(details.activity.title)}</h1><p>${escapeHtml(details.className)} · ${escapeHtml(details.activity.subjectName)} · ${escapeHtml(details.activity.grade)}</p><p>Duration: ${details.activity.durationMinutes} minutes</p></header>${questions}</body></html>` });
+    await Print.printAsync({ html: `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:A4;margin:18mm}body{font-family:Arial,sans-serif;color:#172b35}header{text-align:center;border-bottom:2px solid #172b35;margin-bottom:22px}section{break-inside:avoid;margin:18px 0}.reference{padding:14px;border:1px solid #9aabb5;border-radius:8px}.reference-text{line-height:1.55}h3{font-size:14px}h3 span{float:right;font-weight:normal}img{max-width:80%;max-height:280px;display:block;margin:12px auto}.answer{height:120px;border-bottom:1px dotted #888}li{margin:7px}</style></head><body><header><h1>${escapeHtml(details.activity.title)}</h1><p>${escapeHtml(details.className)} · ${escapeHtml(details.activity.subjectName)} · ${escapeHtml(details.activity.grade)}</p><p>Duration: ${details.activity.durationMinutes} minutes</p></header>${references}${questions}</body></html>` });
   }
 
   const submissions = details?.submissions ?? [];
@@ -176,6 +184,10 @@ export default function ClassroomActivityScreen() {
   const highestScore = finalizedLearners.length > 0 ? Math.max(...finalizedLearners.map((entry) => entry.score)) : 0;
   const averageScore = getAverageScore(finalizedLearners);
   const isTeacher = details?.activity.teacherProfileId === profile?.id;
+  const objectiveQuestionCount = useMemo(
+    () => details?.questions.filter((question) => question.type !== "written").length ?? 0,
+    [details?.questions]
+  );
   const selectedSubmission = useMemo(
     () => details?.submissionDetails?.find((entry) => entry.submissionId === markingSubmissionId) ?? null,
     [details?.submissionDetails, markingSubmissionId]
@@ -294,20 +306,26 @@ export default function ClassroomActivityScreen() {
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Activity setup</Text>
+          <Text style={styles.cardTitle}>{details.activity.externalResultEntry ? "Recorded result details" : "Activity setup"}</Text>
           <Text style={styles.bodyText}>Teacher: {details.teacherName}</Text>
-          <Text style={styles.bodyText}>Questions: {details.activity.questionCount}</Text>
-          <Text style={styles.bodyText}>Answer format: {details.activity.assessmentFormat === "written" ? "Written answers" : details.activity.assessmentFormat === "mixed" ? "Objective and written" : "Objective"}</Text>
-          <Text style={styles.bodyText}>Leaving activity: {details.activity.exitPolicy === "strict_submit" ? "Strict CBT mode" : details.activity.exitPolicy === "confirm_submit" ? "Auto-submit on confirmed exit" : "Warn and record"}</Text>
-          <Text style={styles.bodyText}>Duration: {details.activity.durationMinutes} minutes</Text>
-          <Text style={styles.bodyText}>Starts: {formatDateTime(details.activity.startAt)}</Text>
-          <Text style={styles.bodyText}>Ends: {formatDateTime(details.activity.endAt)}</Text>
-          <Text style={styles.bodyText}>
-            Result visibility: {details.activity.resultVisibility === "public" ? "Public" : "Private"}
-          </Text>
-          <Text style={styles.bodyText}>
-            Question order: {details.activity.questionOrderMode === "same" ? "Same for all students" : "Shuffled per student"}
-          </Text>
+          {details.activity.externalResultEntry ? (
+            <>
+              <Text style={styles.bodyText}>Source: Entered directly by the class teacher</Text>
+              <Text style={styles.bodyText}>Result date: {formatDateTime(details.activity.externalResultDate ?? details.activity.startAt)}</Text>
+              {details.activity.manualEntryNote ? <Text style={styles.bodyText}>Note: {details.activity.manualEntryNote}</Text> : null}
+            </>
+          ) : (
+            <>
+              <Text style={styles.bodyText}>Questions: {details.activity.questionCount}</Text>
+              <Text style={styles.bodyText}>Answer format: {details.activity.assessmentFormat === "written" ? "Written answers" : details.activity.assessmentFormat === "mixed" ? "Objective and written" : "Objective"}</Text>
+              <Text style={styles.bodyText}>Leaving activity: {details.activity.exitPolicy === "strict_submit" ? "Strict CBT mode" : details.activity.exitPolicy === "confirm_submit" ? "Auto-submit on confirmed exit" : "Warn and record"}</Text>
+              <Text style={styles.bodyText}>Duration: {details.activity.durationMinutes} minutes</Text>
+              <Text style={styles.bodyText}>Starts: {formatDateTime(details.activity.startAt)}</Text>
+              <Text style={styles.bodyText}>Ends: {formatDateTime(details.activity.endAt)}</Text>
+              <Text style={styles.bodyText}>Result visibility: {details.activity.resultVisibility === "public" ? "Public" : "Private"}</Text>
+              <Text style={styles.bodyText}>Question order: {details.activity.questionOrderMode === "same" ? "Same for all students" : "Shuffled per student"}</Text>
+            </>
+          )}
         </View>
 
         {isTeacher ? (
@@ -352,7 +370,7 @@ export default function ClassroomActivityScreen() {
             {details.activity.schoolLinked ? (
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>School portal submission</Text>
-                <Text style={styles.bodyText}>These classroom results are not sent to School Administration automatically. Review the results and complete all written marking before submitting them.</Text>
+                <Text style={styles.bodyText}>{details.activity.externalResultEntry ? "These teacher-entered results are still private to this classroom. Review the marks below, then submit them deliberately to the school portal." : "These classroom results are not sent to School Administration automatically. Review the results and complete all written marking before submitting them."}</Text>
                 {details.activity.schoolResultsPublishedAt ? <Text style={styles.bodyText}>Last submitted: {formatDateTime(details.activity.schoolResultsPublishedAt)} · {details.activity.schoolResultsPublishedCount ?? 0} result(s)</Text> : <Text style={styles.bodyText}>Status: Not submitted to the school portal</Text>}
                 <PrimaryButton
                   label={details.activity.schoolResultsPublishedAt ? "Update results in school portal" : "Submit results to school portal"}
@@ -390,18 +408,35 @@ export default function ClassroomActivityScreen() {
               .map((submission) => {
                 const detail = details.submissionDetails?.find((entry) => entry.submissionId === submission.submissionId);
                 const pending = submission.gradingStatus === "awaiting_marking";
+                const hasProvisionalObjectiveResult = pending && objectiveQuestionCount > 0;
+                const marksLabel = submission.totalPoints != null && (!pending || hasProvisionalObjectiveResult)
+                  ? `${formatMark(submission.pointsAwarded)}/${formatMark(submission.totalPoints)} marks${pending ? " so far" : ""}`
+                  : null;
                 return <View key={submission.submissionId ?? `${submission.profileId}-${submission.status}`} style={styles.resultRow}>
                   <View style={styles.resultMeta}>
                     <Text style={styles.resultName}>{submission.studentName}</Text>
                     <Text style={styles.resultSubtext}>{submission.quiksId}</Text>
                     <Text style={styles.resultSubtext}>
-                      {pending ? "Written answers awaiting teacher marking" : `${submission.correctAnswers}/${submission.totalQuestions} objective answers correct`}
+                      {pending
+                        ? "Written answers awaiting teacher marking"
+                        : details.activity.externalResultEntry
+                          ? "Result entered directly by the teacher"
+                          : objectiveQuestionCount > 0
+                          ? `${submission.correctAnswers}/${objectiveQuestionCount} objective answers correct`
+                          : "Written activity marked by the teacher"}
                     </Text>
                     {submission.securityEventCount ? <Text style={styles.warningText}>{submission.securityEventCount} activity exit/security event(s) recorded</Text> : null}
                     {isTeacher && pending && detail ? <Pressable onPress={() => openMarking(detail)} style={styles.markButton}><Text style={styles.markButtonText}>Mark written answers</Text></Pressable> : null}
                   </View>
                   <View style={[styles.resultBadge, pending ? styles.pendingBadge : null]}>
-                    <Text style={styles.resultBadgeValue}>{pending ? `${submission.provisionalScore ?? submission.score}%*` : `${submission.score}%`}</Text>
+                    <Text style={styles.resultBadgeValue}>
+                      {pending
+                        ? hasProvisionalObjectiveResult
+                          ? `${submission.provisionalScore ?? submission.score}%*`
+                          : "Pending"
+                        : `${submission.score}%`}
+                    </Text>
+                    {marksLabel ? <Text style={styles.resultBadgeMarks}>{marksLabel}</Text> : null}
                     <Text style={styles.resultBadgeTime}>{formatSubmissionTime(submission.submittedAt)}</Text>
                   </View>
                 </View>
@@ -443,7 +478,7 @@ export default function ClassroomActivityScreen() {
                   <View style={styles.resultMeta}>
                     <Text style={styles.resultName}>{submission.studentName}</Text>
                     <Text style={styles.resultSubtext}>{submission.quiksId}</Text>
-                    <Text style={styles.resultSubtext}>Did not participate before deadline</Text>
+                    <Text style={styles.resultSubtext}>{details.activity.externalResultEntry ? "No result was entered" : "Did not participate before deadline"}</Text>
                   </View>
                   <View style={[styles.resultBadge, styles.absentBadge]}>
                     <Text style={styles.resultBadgeValue}>0%</Text>
@@ -564,7 +599,7 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   resultBadge: {
-    minWidth: 78,
+    minWidth: 112,
     borderRadius: 16,
     backgroundColor: "#EAF7FD",
     paddingHorizontal: 12,
@@ -578,6 +613,13 @@ const styles = StyleSheet.create({
     color: palette.navy,
     fontSize: 18,
     fontWeight: "900",
+  },
+  resultBadgeMarks: {
+    color: palette.navy,
+    marginTop: 3,
+    fontSize: 12,
+    fontWeight: "800",
+    textAlign: "center",
   },
   resultBadgeTime: {
     color: palette.slate,

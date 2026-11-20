@@ -26,9 +26,10 @@ for (const variant of ["children", "teens", "uni"]) {
   const base = join(root, variant);
   const jsDir = join(base, "expo", "static", "js", "web");
   const files = readdirSync(jsDir).filter(f => f.endsWith(".js"));
-  const entries = files.filter(f => /^entry-/.test(f));
-  assert.equal(entries.length, 1, `${variant}: exactly one current entry bundle`);
-  const bundle = readFileSync(join(jsDir, entries[0]), "utf8");
+  const stableEntry = join(jsDir, "entry.js");
+  assert.ok(existsSync(stableEntry), `${variant}: stable deep-link entry bundle`);
+  assert.deepEqual(files, ["entry.js"], `${variant}: exactly one stable entry bundle`);
+  const bundle = readFileSync(stableEntry, "utf8");
   assert.ok(bundle.replaceAll("\\", "").includes(`"APP_VARIANT":"${variant}"`), `${variant}: compiled variant configuration`);
   for (const marker of ["https://quiks-app.onrender.com", "/school/admin/classes/create", "/school/admin/results/list", "/school/owner/individual-licence", "Classes & records", "Open school class", "Issue individual licence", "Individual licences", "Toggle school menu", "subscriptionProfileLimit"]) {
     assert.ok(bundle.includes(marker), `${variant}: missing ${marker}`);
@@ -46,13 +47,17 @@ for (const variant of ["children", "teens", "uni"]) {
       );
     }
     assert.ok(readFileSync(join(base, ".htaccess"), "utf8").includes("application/json"), `${variant}: JSON MIME type`);
+    assert.ok(readFileSync(join(base, ".htaccess"), "utf8").includes("X-Robots-Tag"), `${variant}: app routes excluded from search indexing`);
+    assert.ok(existsSync(join(base, "robots.txt")), `${variant}: robots file`);
   }
   for (const route of pages) {
     const page = join(base, route, "index.html");
     const html = readFileSync(page, "utf8");
     assert.ok(html.includes(`name="quiks-variant" content="${variant}"`), `${page}: variant metadata`);
+    assert.ok(html.includes('name="robots" content="noindex, follow"'), `${page}: private app route noindex`);
     const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(m => m[1]);
-    assert.equal(scripts.filter(s => s.includes(entries[0])).length, 1, `${page}: current bundle`);
+    assert.equal(scripts.filter(s => /(?:^|\/)entry\.js\?v=[a-f0-9]+$/i.test(s)).length, 1, `${page}: versioned current bundle`);
+    assert.equal(scripts.filter(s => /entry-[^/]+\.js$/.test(s)).length, 0, `${page}: no stale hashed bundle reference`);
     const assets = [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="([^"]+)"/g)].map(m => m[1]);
     for (const asset of assets) {
       if (/^(https?:|data:|\/\/)/.test(asset)) continue;
@@ -60,5 +65,45 @@ for (const variant of ["children", "teens", "uni"]) {
       assert.ok(existsSync(target) && statSync(target).isFile(), `${page}: missing ${asset}`);
     }
   }
-  console.log(`${variant}: ${pages.length} pages checked; ${files.length} JS files; ${entries[0]}; backend correct; new classroom/results features present.`);
+  console.log(`${variant}: ${pages.length} pages checked; ${files.length} JS file; entry.js; backend correct; new classroom/results features present.`);
 }
+
+const parent = join(root, "parent");
+const publicPages = ["index.html", "children.html", "teens.html", "advance.html", "schools.html", "pricing.html", "contact.html"];
+for (const pageName of publicPages) {
+  const html = readFileSync(join(parent, pageName), "utf8");
+  assert.ok(html.includes('name="robots" content="index, follow"'), `${pageName}: indexable robots directive`);
+  assert.ok(html.includes('rel="canonical"'), `${pageName}: canonical URL`);
+  assert.ok(html.includes('property="og:title"'), `${pageName}: Open Graph title`);
+  assert.ok(html.includes('name="twitter:card"'), `${pageName}: social card metadata`);
+  assert.equal((html.match(/<!-- quiks-seo:start -->/g) ?? []).length, 1, `${pageName}: one managed SEO block`);
+}
+for (const pageName of ["index.html", "children.html", "teens.html", "advance.html", "schools.html"]) {
+  const html = readFileSync(join(parent, pageName), "utf8");
+  const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+  assert.equal(blocks.length, 1, `${pageName}: structured data block`);
+  assert.doesNotThrow(() => JSON.parse(blocks[0][1]), `${pageName}: valid structured data JSON`);
+}
+const robots = readFileSync(join(parent, "robots.txt"), "utf8");
+assert.ok(robots.includes("Sitemap: https://quiks.site/sitemap.xml"), "parent: sitemap advertised in robots.txt");
+const parentHome = readFileSync(join(parent, "index.html"), "utf8");
+assert.ok(parentHome.includes('<a href="./pricing.html?audience=schools">School Subscription</a>'), "parent: direct School subscription navigation");
+for (const hostname of ["children", "teens", "advance"]) {
+  assert.ok(parentHome.includes(`href="https://${hostname}.quiks.site"`), `parent: direct ${hostname} app navigation`);
+}
+const sitemap = readFileSync(join(parent, "sitemap.xml"), "utf8");
+for (const pageName of publicPages) {
+  const suffix = pageName === "index.html" ? "" : pageName;
+  assert.ok(sitemap.includes(`<loc>https://quiks.site/${suffix}</loc>`), `${pageName}: included in sitemap`);
+}
+assert.ok(existsSync(join(parent, "quiks-social-preview.png")), "parent: social preview image");
+const parentHtaccess = readFileSync(join(parent, ".htaccess"), "utf8");
+assert.ok(parentHtaccess.includes("^www\\.quiks\\.site$"), "parent: www redirect rule");
+assert.ok(parentHtaccess.includes("^index\\.html$"), "parent: index.html redirect rule");
+for (const hostname of ["children", "teens", "advance"]) {
+  assert.ok(
+    parentHtaccess.includes(`RewriteRule ^${hostname}(?:/(.*))?$ https://${hostname}.quiks.site/$1 [R=301,L,NE]`),
+    `parent: legacy /${hostname}/ app copy redirects to its canonical subdomain`
+  );
+}
+console.log(`${publicPages.length} public SEO pages checked; crawl files, canonicals, structured data and redirects present.`);

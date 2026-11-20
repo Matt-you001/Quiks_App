@@ -8,6 +8,14 @@ function percentage(value) {
   if (value === "" || value == null || !Number.isFinite(number) || number < 0 || number > 100) fail("Marks must be percentages between 0 and 100.");
   return Math.round(number * 100) / 100;
 }
+function reportLogo(value) {
+  const logo = String(value ?? "").trim();
+  if (!logo) return null;
+  if (logo.length > 600_000 || !/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(logo)) {
+    fail("Upload a valid PNG, JPEG or WebP school logo no larger than 400 KB.");
+  }
+  return logo;
+}
 function prepare(store) {
   store.schoolResults ??= {};
   store.schoolReports ??= {};
@@ -15,9 +23,9 @@ function prepare(store) {
 }
 
 export const DEFAULT_SCHOOL_REPORT_TEMPLATES = Object.freeze([
-  { templateId: "classic", name: "Classic", heading: "Student Academic Report", accentColor: "#0E5C63", footerNote: "Please contact the school if you have questions about this report.", showClass: true, showStudentClass: true, showAdmissionNumber: true, showActivityType: false, showSubmittedDate: false, showCalculation: true, showTeacherComment: true, showSignatures: true, showAverage: true, orientation: "portrait", customFields: [], ratingSections: [] },
-  { templateId: "modern", name: "Modern", heading: "Learning Progress Report", accentColor: "#7C2BD1", footerNote: "Learning today, leading tomorrow.", showClass: true, showStudentClass: true, showAdmissionNumber: true, showActivityType: true, showSubmittedDate: true, showCalculation: false, showTeacherComment: true, showSignatures: true, showAverage: true, orientation: "landscape", customFields: [], ratingSections: [{ sectionId: "learner-habits", title: "Learner habits", items: [{ itemId: "attendance", label: "Attendance" }, { itemId: "punctuality", label: "Punctuality" }, { itemId: "character", label: "Character" }], scale: ["Excellent", "Very Good", "Good", "Fair", "Needs Improvement"] }] },
-  { templateId: "compact", name: "Compact", heading: "Academic Results Summary", accentColor: "#12324A", footerNote: "", showClass: false, showStudentClass: true, showAdmissionNumber: false, showActivityType: false, showSubmittedDate: false, showCalculation: false, showTeacherComment: true, showSignatures: true, showAverage: true, orientation: "portrait", customFields: [], ratingSections: [] },
+  { templateId: "classic", name: "Classic", heading: "Student Academic Report", accentColor: "#0E5C63", footerNote: "Please contact the school if you have questions about this report.", showClass: true, showStudentClass: true, showAdmissionNumber: true, showActivityType: false, showSubmittedDate: false, showCalculation: true, showTeacherComment: true, showSignatures: true, showAverage: true, showClassPosition: false, orientation: "portrait", customFields: [], ratingSections: [] },
+  { templateId: "modern", name: "Modern", heading: "Learning Progress Report", accentColor: "#7C2BD1", footerNote: "Learning today, leading tomorrow.", showClass: true, showStudentClass: true, showAdmissionNumber: true, showActivityType: true, showSubmittedDate: true, showCalculation: false, showTeacherComment: true, showSignatures: true, showAverage: true, showClassPosition: false, orientation: "landscape", customFields: [], ratingSections: [{ sectionId: "learner-habits", title: "Learner habits", inputType: "options", items: [{ itemId: "attendance", label: "Attendance" }, { itemId: "punctuality", label: "Punctuality" }, { itemId: "character", label: "Character" }], scale: ["Excellent", "Very Good", "Good", "Fair", "Needs Improvement"] }] },
+  { templateId: "compact", name: "Compact", heading: "Academic Results Summary", accentColor: "#12324A", footerNote: "", showClass: false, showStudentClass: true, showAdmissionNumber: false, showActivityType: false, showSubmittedDate: false, showCalculation: false, showTeacherComment: true, showSignatures: true, showAverage: true, showClassPosition: false, orientation: "portrait", customFields: [], ratingSections: [] },
 ]);
 export const DEFAULT_SCHOOL_REPORT_TEMPLATE = DEFAULT_SCHOOL_REPORT_TEMPLATES[0];
 
@@ -30,6 +38,8 @@ function normalizeReportTemplate(value = {}) {
     heading: text(value.heading, 120) || DEFAULT_SCHOOL_REPORT_TEMPLATE.heading,
     accentColor: /^#[0-9a-f]{6}$/i.test(color) ? color.toUpperCase() : DEFAULT_SCHOOL_REPORT_TEMPLATE.accentColor,
     footerNote: text(value.footerNote, 500),
+    logoDataUrl: reportLogo(value.logoDataUrl),
+    logoAltText: text(value.logoAltText, 120) || "School logo",
     showClass: value.showClass !== false,
     showStudentClass: value.showStudentClass !== false,
     showAdmissionNumber: value.showAdmissionNumber !== false,
@@ -39,6 +49,7 @@ function normalizeReportTemplate(value = {}) {
     showTeacherComment: value.showTeacherComment !== false,
     showSignatures: value.showSignatures !== false,
     showAverage: value.showAverage !== false,
+    showClassPosition: value.showClassPosition === true,
     orientation: value.orientation === "landscape" ? "landscape" : "portrait",
     customFields: (Array.isArray(value.customFields) ? value.customFields : []).slice(0, 12).map((field, index) => ({
       fieldId: text(field?.fieldId, 80) || `field-${index + 1}`,
@@ -48,13 +59,14 @@ function normalizeReportTemplate(value = {}) {
     })),
     ratingSections: (Array.isArray(value.ratingSections) ? value.ratingSections : []).slice(0, 6).map((section, sectionIndex) => ({
       sectionId: text(section?.sectionId, 80) || `section-${sectionIndex + 1}`,
-      title: text(section?.title, 120) || `Rating section ${sectionIndex + 1}`,
+      title: text(section?.title, 120) || `Section ${sectionIndex + 1}`,
+      inputType: section?.inputType === "text" || !Array.isArray(section?.scale) || !section.scale.length ? "text" : "options",
       items: (Array.isArray(section?.items) ? section.items : []).slice(0, 20).map((item, itemIndex) => ({
         itemId: text(item?.itemId, 80) || `item-${itemIndex + 1}`,
-        label: text(item?.label, 100) || `Rating ${itemIndex + 1}`,
+        label: text(item?.label, 100) || `Item ${itemIndex + 1}`,
       })),
       scale: (Array.isArray(section?.scale) ? section.scale : []).slice(0, 10).map((entry) => text(entry, 60)).filter(Boolean),
-    })).filter((section) => section.items.length && section.scale.length),
+    })).filter((section) => section.items.length && (section.inputType === "text" || section.scale.length)),
   };
 }
 
@@ -91,11 +103,15 @@ export function captureSchoolResult(store, submission) {
     studentMembershipId: profile.schoolMembershipId, profileId: submission.profileId,
     studentName: submission.studentName, quiksId: submission.quiksId,
     classId: classroom.id, className: classroom.className, activityId: activity.id,
-    title: activity.title, subject: activity.subjectName, type: activity.type,
+    title: activity.title, subject: activity.subjectName || classroom.subjectName || "General", type: activity.type,
+    classSubjectId: classroom.subjectId ?? null, classSubjectName: classroom.subjectName ?? null,
     assessmentMode: activity.assessmentMode ?? "standard", appVariant: classroom.appVariant,
     teacherName: activity.teacherName, score, correctAnswers: submission.correctAnswers,
     totalQuestions: submission.totalQuestions, submittedAt: submission.submittedAt,
     teacherSubmittedAt, teacherSubmittedBy: submission.schoolPublishedBy,
+    schoolRecordedAt: teacherSubmittedAt,
+    submissionSource: submission.scoreSource === "teacher_manual" ? "teacher_manual" : "teacher_activity",
+    manualEntryNote: submission.manualEntryNote,
     attemptNumber: submission.attemptNumber ?? 1,
     scoreSource: submission.scoreSource ?? "legacy_client_reported",
     gradingStatus: submission.gradingStatus ?? "finalized",
@@ -113,7 +129,7 @@ export function backfillSchoolResults(store) {
 
 function selectedResults(store, schoolId, filters = {}) {
   if (!filters || typeof filters !== "object" || Array.isArray(filters)) fail("Invalid result filters.");
-  let rows = Object.values(store.schoolResults).filter((row) => row.schoolId === schoolId && Number.isFinite(Number(row.teacherSubmittedAt)));
+  let rows = Object.values(store.schoolResults).filter((row) => row.schoolId === schoolId && Number.isFinite(Number(row.schoolRecordedAt ?? row.teacherSubmittedAt)));
   for (const key of ["classId", "studentMembershipId", "subject", "type", "appVariant"]) {
     if (filters[key]) rows = rows.filter((row) => row[key] === filters[key]);
   }
@@ -191,7 +207,10 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
     const page = payload.page == null ? 1 : Number(payload.page);
     if (!Number.isSafeInteger(page) || page < 1) fail("Invalid results page.");
     return clone({ rows: rows.slice((page - 1) * 50, page * 50), total: rows.length, page,
-      classes: [...new Map(all.map((row) => [row.classId, { id: row.classId, name: row.className }])).values()],
+      classes: [...new Map(all.map((row) => [row.classId, {
+        id: row.classId,
+        name: row.classSubjectName ? `${row.className} — ${row.classSubjectName}` : row.className,
+      }])).values()],
       subjects: [...new Set(all.map((row) => row.subject))].sort(),
       students: [...groups.values()].map((group) => ({ studentMembershipId: group.studentMembershipId, studentName: group.studentName, count: group.rows.length, average: average(group.rows) })),
     });
@@ -216,6 +235,21 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
     const guardianEmail = email(member.profileData?.parentEmail);
     const configuration = reportTemplateConfiguration(store, scope.school.id);
     const reportTemplate = configuration.templates.find((entry) => entry.templateId === configuration.activeTemplateId) ?? configuration.templates[0];
+    const reportAverage = average(rows);
+    const targetClassNames = new Set(rows.map((row) => row.className).filter(Boolean));
+    const cohortRows = selectedResults(store, scope.school.id, { ...payload.filters, studentMembershipId: undefined, attempts: "latest" })
+      .filter((row) => row.gradingStatus !== "awaiting_marking")
+      .filter((row) => !targetClassNames.size || targetClassNames.has(row.className));
+    const cohortResults = new Map();
+    for (const row of cohortRows) {
+      const studentRows = cohortResults.get(row.studentMembershipId) ?? [];
+      studentRows.push(row);
+      cohortResults.set(row.studentMembershipId, studentRows);
+    }
+    if (!cohortResults.has(member.membershipId)) cohortResults.set(member.membershipId, rows);
+    const cohortAverages = [...cohortResults.values()].map((studentRows) => average(studentRows));
+    const classSize = cohortAverages.length;
+    const classPosition = classSize ? 1 + cohortAverages.filter((studentAverage) => studentAverage > reportAverage).length : undefined;
     const report = { reportId: randomUUID(), schoolId: scope.school.id, schoolName: scope.school.name,
       studentMembershipId: member.membershipId, studentName: member.displayName,
       studentAdmissionNumber: text(member.profileData?.admissionNumber, 120),
@@ -225,7 +259,7 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
       template: clone(reportTemplate),
       customFieldValues: Object.fromEntries(reportTemplate.customFields.map((field) => [field.fieldId, field.defaultValue])),
       ratingValues: {},
-      average: average(rows), status: "draft", revision: 1,
+      average: reportAverage, classPosition, classSize, status: "draft", revision: 1,
       calculation: "Unweighted mean of the latest submitted attempt for each included activity; not a weighted term grade.",
       createdAt: now, updatedAt: now, audit: [], delivery: null };
     audit(report, scope, "created"); store.schoolReports[report.reportId] = report;
@@ -275,12 +309,12 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
     const nextCustomValues = payload.customFieldValues && typeof payload.customFieldValues === "object" && !Array.isArray(payload.customFieldValues) ? payload.customFieldValues : {};
     if (Object.keys(nextCustomValues).some((fieldId) => !templateFields.has(fieldId))) fail("A custom report field does not belong to this report.");
     report.customFieldValues = Object.fromEntries((report.template?.customFields ?? []).map((field) => [field.fieldId, text(nextCustomValues[field.fieldId] ?? report.customFieldValues?.[field.fieldId] ?? field.defaultValue, 500)]));
-    const ratingOptions = new Map((report.template?.ratingSections ?? []).flatMap((section) => section.items.map((item) => [`${section.sectionId}:${item.itemId}`, new Set(section.scale)])));
+    const ratingOptions = new Map((report.template?.ratingSections ?? []).flatMap((section) => section.items.map((item) => [`${section.sectionId}:${item.itemId}`, section.inputType === "text" ? null : new Set(section.scale)])));
     const nextRatings = payload.ratingValues && typeof payload.ratingValues === "object" && !Array.isArray(payload.ratingValues) ? payload.ratingValues : {};
     if (Object.keys(nextRatings).some((ratingId) => !ratingOptions.has(ratingId))) fail("A rating does not belong to this report.");
     report.ratingValues = Object.fromEntries([...ratingOptions].map(([ratingId, allowed]) => {
-      const value = text(nextRatings[ratingId] ?? report.ratingValues?.[ratingId], 60);
-      if (value && !allowed.has(value)) fail("Choose a rating from the school's configured scale.");
+      const value = text(nextRatings[ratingId] ?? report.ratingValues?.[ratingId], allowed ? 60 : 500);
+      if (value && allowed && !allowed.has(value)) fail("Choose an entry from the school's configured options.");
       return [ratingId, value];
     }));
     const recipientType = payload.recipientType === "guardian" ? "guardian" : "student";

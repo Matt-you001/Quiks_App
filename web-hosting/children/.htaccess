@@ -1,3 +1,11 @@
 <IfModule mod_mime.c>
   AddType application/json .json
 </IfModule>
+<IfModule mod_headers.c>
+  Header set X-Robots-Tag "noindex, follow"
+  <Files "entry.js">
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+  </Files>
+</IfModule>

@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
+import { SchoolLessonTimetablePlanner } from "./SchoolLessonTimetablePlanner";
+import { SchoolExamTimetablePlanner } from "./SchoolExamTimetablePlanner";
 import {
   amendSchoolAttendance,
   archiveSchoolAdministrationPerson,
   createSchoolAdministrationPerson,
   createSchoolLessonPlan,
   createSchoolStaffReport,
-  createSchoolTimetable,
-  createSchoolTimetableEntry,
   createSchoolTransportRoute,
   createSchoolTransportAssignment,
   createSchoolVehicle,
@@ -20,6 +20,8 @@ import {
   updateSchoolAdministrationSettings,
 } from "../services/ai";
 import { palette, shadows } from "../lib/theme";
+import { rt } from "../lib/recent-i18n";
+import { useAppLanguage } from "../lib/use-app-language";
 import type { SchoolAdministrationModuleCode, SchoolAdministrationSettings, SchoolAdministrationSummary, SchoolMembership } from "../types/app";
 
 type Tab = "settings" | "registry" | "attendance" | "planning" | "staff" | "transport" | "audit";
@@ -32,6 +34,7 @@ const collectionLabels: Record<keyof SchoolAdministrationSettings["collectionSet
 };
 
 export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId: string; memberships: SchoolMembership[] }) {
+  const language = useAppLanguage();
   const [data, setData] = useState<SchoolAdministrationSummary | null>(null);
   const [tab, setTab] = useState<Tab>("settings");
   const [busy, setBusy] = useState(false);
@@ -62,13 +65,9 @@ export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId:
   const [planTitle, setPlanTitle] = useState("");
   const [planSubject, setPlanSubject] = useState("");
   const [planNotes, setPlanNotes] = useState("");
-  const [timetableName, setTimetableName] = useState("");
-  const [timetableType, setTimetableType] = useState<"lesson" | "exam">("lesson");
-  const [timetableId, setTimetableId] = useState("");
-  const [entryTitle, setEntryTitle] = useState("");
-  const [entrySubject, setEntrySubject] = useState("");
-  const [entryStartsAt, setEntryStartsAt] = useState("");
-  const [entryEndsAt, setEntryEndsAt] = useState("");
+  const [lessonPlannerOpen, setLessonPlannerOpen] = useState(false);
+  const [lessonTimetableOpen, setLessonTimetableOpen] = useState(false);
+  const [examTimetableOpen, setExamTimetableOpen] = useState(false);
   const [staffPersonId, setStaffPersonId] = useState("");
   const [reportType, setReportType] = useState("General report");
   const [reportNotes, setReportNotes] = useState("");
@@ -132,18 +131,18 @@ export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId:
   }
 
   const tabs: Array<{ id: Tab; label: string; module?: SchoolAdministrationModuleCode }> = [
-    { id: "settings", label: "Set-up" }, { id: "registry", label: "Registry" },
-    { id: "attendance", label: "Attendance", module: "operations.attendance" },
-    { id: "planning", label: "Planning", module: "operations.planning" },
-    { id: "staff", label: "Staff", module: "operations.staff" },
-    { id: "transport", label: "Transport", module: "operations.transport" },
-    { id: "audit", label: "Audit" },
+    { id: "settings", label: rt(language, "setup") }, { id: "registry", label: rt(language, "registry") },
+    { id: "attendance", label: rt(language, "attendance"), module: "operations.attendance" },
+    { id: "planning", label: rt(language, "planning"), module: "operations.planning" },
+    { id: "staff", label: rt(language, "staff"), module: "operations.staff" },
+    { id: "transport", label: rt(language, "transport"), module: "operations.transport" },
+    { id: "audit", label: rt(language, "audit") },
   ];
 
   if (!data && !error) return <View style={styles.card}><Text style={styles.copy}>Loading administration modules…</Text></View>;
   return <View style={styles.wrap}>
     <View style={styles.card}>
-      <Text style={styles.heading}>Quiks School Administration</Text>
+      <Text style={styles.heading}>{rt(language, "schoolAdministration")}</Text>
       <Text style={styles.copy}>A separate modular licence controls these operational tools. Academic features and their licence remain independent.</Text>
       <View style={styles.moduleRow}>{data?.modules.map((module) => <View key={module.code} style={[styles.badge, active.has(module.code) ? styles.badgeActive : styles.badgeLocked]}><Text style={active.has(module.code) ? styles.badgeActiveText : styles.badgeLockedText}>{module.name}: {active.has(module.code) ? "Active" : "Not included"}</Text></View>)}</View>
       {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -177,11 +176,11 @@ export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId:
         {attendanceHistory.length ? <><TextInput style={[styles.input, styles.multiline]} multiline value={amendmentReason} onChangeText={setAmendmentReason} placeholder="Reason for changing submitted attendance"/>{attendanceHistory.map((record) => <View key={record.personId} style={styles.listRow}><Text style={[styles.label, styles.flex]}>{record.givenName} {record.familyName}</Text><View style={styles.statusRow}>{(["present", "absent", "late", "excused"] as const).map((status) => <Pressable key={status} disabled={busy || status === record.status || amendmentReason.trim().length < 3} style={[styles.status, status === record.status && styles.statusActive]} onPress={() => void perform(async () => { await amendSchoolAttendance({ schoolId, sessionId: attendanceSessionId, personId: record.personId, status, reason: amendmentReason }); await openAttendanceSession(attendanceSessionId); }, "Attendance was amended and the change was audited.")}><Text style={status === record.status ? styles.primaryText : styles.meta}>{status[0].toUpperCase()}</Text></Pressable>)}</View></View>)}</> : null}
       </View> : null}
 
-      {tab === "planning" ? <View style={styles.card}><Text style={styles.heading}>Lesson planner</Text><TextInput style={styles.input} value={planSubject} onChangeText={setPlanSubject} placeholder="Subject"/><TextInput style={styles.input} value={planTitle} onChangeText={setPlanTitle} placeholder="Lesson title"/><TextInput style={[styles.input, styles.multiline]} multiline value={planNotes} onChangeText={setPlanNotes} placeholder="Objectives, resources and lesson sequence"/><Pressable disabled={busy || !teacherMembership} style={styles.primary} onPress={() => void perform(async () => { await createSchoolLessonPlan({ schoolId, teacherMembershipId: teacherMembership!.membershipId, subject: planSubject, title: planTitle, notes: planNotes }); setPlanSubject(""); setPlanTitle(""); setPlanNotes(""); }, "The lesson plan was saved as a draft.")}><Text style={styles.primaryText}>Save lesson plan</Text></Pressable>{data?.lessonPlans.map((plan) => <View key={plan.id} style={styles.listRow}><Text style={styles.label}>{plan.subject}: {plan.title}</Text><Text style={styles.meta}>{plan.status}</Text></View>)}
-        <Text style={styles.subheading}>Lesson and exam timetables</Text><View style={styles.row}>{(["lesson", "exam"] as const).map((type) => <Pressable key={type} style={[styles.choice, timetableType === type && styles.choiceActive]} onPress={() => setTimetableType(type)}><Text style={timetableType === type ? styles.primaryText : styles.choiceText}>{type}</Text></Pressable>)}</View><TextInput style={styles.input} value={timetableName} onChangeText={setTimetableName} placeholder="Timetable name"/><Pressable disabled={busy || !timetableName.trim()} style={styles.primary} onPress={() => void perform(async () => { await createSchoolTimetable({ schoolId, name: timetableName, timetableType }); setTimetableName(""); }, "The timetable was created.")}><Text style={styles.primaryText}>Create timetable</Text></Pressable>
-        {data?.timetables.map((item) => <Pressable key={item.id} style={[styles.choice, timetableId === item.id && styles.choiceActive]} onPress={() => setTimetableId(item.id)}><Text style={timetableId === item.id ? styles.primaryText : styles.choiceText}>{item.name} · {item.timetableType}</Text></Pressable>)}
-        {timetableId ? <><Text style={styles.subheading}>Add timetable entry</Text><TextInput style={styles.input} value={entryTitle} onChangeText={setEntryTitle} placeholder="Lesson or exam title"/><TextInput style={styles.input} value={entrySubject} onChangeText={setEntrySubject} placeholder="Subject (optional)"/><TextInput style={styles.input} value={entryStartsAt} onChangeText={setEntryStartsAt} placeholder="Starts, e.g. 2026-09-22T09:00:00+01:00"/><TextInput style={styles.input} value={entryEndsAt} onChangeText={setEntryEndsAt} placeholder="Ends, e.g. 2026-09-22T10:00:00+01:00"/><Pressable disabled={busy} style={styles.primary} onPress={() => void perform(async () => { await createSchoolTimetableEntry({ schoolId, timetableId, title: entryTitle, subject: entrySubject, startsAt: entryStartsAt, endsAt: entryEndsAt }); setEntryTitle(""); setEntrySubject(""); setEntryStartsAt(""); setEntryEndsAt(""); }, "The timetable entry was added.")}><Text style={styles.primaryText}>Add timetable entry</Text></Pressable>{data?.timetableEntries.filter((entry) => entry.timetableId === timetableId).map((entry) => <View key={entry.id} style={styles.listRow}><View><Text style={styles.label}>{entry.title}</Text><Text style={styles.meta}>{entry.subject || "General"} · {new Date(entry.startsAt).toLocaleString()}</Text></View></View>)}</> : null}
-      </View> : null}
+      {tab === "planning" ? <>
+        <View style={styles.card}><Pressable style={styles.plannerHeader} onPress={() => setLessonPlannerOpen((value) => !value)}><View><Text style={styles.headingCompact}>Lesson Planner</Text><Text style={styles.copyCompact}>Prepare and save lesson objectives, resources and teaching sequence.</Text></View><Text style={styles.plannerChevron}>{lessonPlannerOpen ? "▲" : "▼"}</Text></Pressable>{lessonPlannerOpen ? <View style={styles.plannerBody}><TextInput style={styles.input} value={planSubject} onChangeText={setPlanSubject} placeholder="Subject"/><TextInput style={styles.input} value={planTitle} onChangeText={setPlanTitle} placeholder="Lesson title"/><TextInput style={[styles.input, styles.multiline]} multiline value={planNotes} onChangeText={setPlanNotes} placeholder="Objectives, resources and lesson sequence"/><Pressable disabled={busy || !teacherMembership} style={styles.primary} onPress={() => void perform(async () => { await createSchoolLessonPlan({ schoolId, teacherMembershipId: teacherMembership!.membershipId, subject: planSubject, title: planTitle, notes: planNotes }); setPlanSubject(""); setPlanTitle(""); setPlanNotes(""); }, "The lesson plan was saved as a draft.")}><Text style={styles.primaryText}>Save lesson plan</Text></Pressable>{data?.lessonPlans.map((plan) => <View key={plan.id} style={styles.listRow}><Text style={styles.label}>{plan.subject}: {plan.title}</Text><Text style={styles.meta}>{plan.status}</Text></View>)}</View> : null}</View>
+        <View style={styles.card}><Pressable style={styles.plannerHeader} onPress={() => setLessonTimetableOpen((value) => !value)}><View><Text style={styles.headingCompact}>Lesson Timetable Planner</Text><Text style={styles.copyCompact}>Generate and edit a weekly timetable for a class.</Text></View><Text style={styles.plannerChevron}>{lessonTimetableOpen ? "▲" : "▼"}</Text></Pressable>{lessonTimetableOpen ? <View style={styles.plannerBody}><SchoolLessonTimetablePlanner schoolId={schoolId} timetables={data?.timetables ?? []} onSaved={load}/></View> : null}</View>
+        <View style={styles.card}><Pressable style={styles.plannerHeader} onPress={() => setExamTimetableOpen((value) => !value)}><View><Text style={styles.headingCompact}>Examination Timetable Planner</Text><Text style={styles.copyCompact}>Plan one class in a fixed venue or allocate venues across the whole school.</Text></View><Text style={styles.plannerChevron}>{examTimetableOpen ? "▲" : "▼"}</Text></Pressable>{examTimetableOpen ? <View style={styles.plannerBody}><SchoolExamTimetablePlanner schoolId={schoolId} timetables={data?.timetables ?? []} onSaved={load}/></View> : null}</View>
+      </> : null}
 
       {tab === "staff" ? <View style={styles.card}><Text style={styles.heading}>Staff reporting</Text><Text style={styles.copy}>Choose a registered staff member and create an access-restricted report.</Text>{data?.people.filter((person) => person.personType === "staff" && person.status === "active").map((person) => <Pressable key={person.id} style={[styles.choice, staffPersonId === person.id && styles.choiceActive]} onPress={() => setStaffPersonId(person.id)}><Text style={staffPersonId === person.id ? styles.primaryText : styles.choiceText}>{person.givenName} {person.familyName}</Text></Pressable>)}<TextInput style={styles.input} value={reportType} onChangeText={setReportType} placeholder="Report type"/><TextInput style={[styles.input, styles.multiline]} multiline value={reportNotes} onChangeText={setReportNotes} placeholder="Report details"/><Pressable disabled={busy || !staffPersonId || !schoolAdminMembership} style={styles.primary} onPress={() => void perform(async () => { await createSchoolStaffReport({ schoolId, staffPersonId, authorMembershipId: schoolAdminMembership!.membershipId, reportType, notes: reportNotes }); setReportNotes(""); }, "The restricted staff report was saved.")}><Text style={styles.primaryText}>Save staff report</Text></Pressable><Text style={styles.subheading}>Restricted reports</Text>{data?.staffReports.map((report) => <View key={report.id} style={styles.listRow}><Text style={styles.label}>{report.reportType}</Text><Text style={styles.meta}>{new Date(report.createdAt).toLocaleDateString()}</Text></View>)}</View> : null}
 
@@ -209,4 +208,5 @@ const styles = StyleSheet.create({
   primary: { backgroundColor: palette.navy, borderRadius: 13, padding: 14, alignItems: "center", marginTop: 10 }, primaryText: { color: "white", fontWeight: "900", textTransform: "capitalize" }, secondary: { borderWidth: 1, borderColor: palette.navy, borderRadius: 13, padding: 13, alignItems: "center", marginTop: 10 },
   listRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, borderTopWidth: 1, borderTopColor: "#E5EDF1", paddingVertical: 11 }, danger: { backgroundColor: "#FFF0EE", padding: 9, borderRadius: 9 }, dangerText: { color: "#B42318", fontWeight: "800" }, statusRow: { flexDirection: "row", gap: 4 }, status: { width: 33, height: 33, borderRadius: 9, backgroundColor: "#EDF3F6", alignItems: "center", justifyContent: "center" }, statusActive: { backgroundColor: palette.navy },
   collapseHeader: { marginTop: 20, borderTopWidth: 1, borderTopColor: "#E5EDF1", paddingVertical: 14, flexDirection: "row", justifyContent: "space-between", alignItems: "center" }, subheadingInline: { color: palette.navy, fontWeight: "900", fontSize: 17 }, collapseIcon: { color: palette.navy, fontWeight: "900", fontSize: 16 }, peopleTable: { borderWidth: 1, borderColor: "#E5EDF1", borderRadius: 12, overflow: "hidden" }, peopleRow: { flexDirection: "row", alignItems: "center", minWidth: 720, borderTopWidth: 1, borderTopColor: "#E5EDF1", paddingVertical: 10, paddingHorizontal: 8 }, peopleHeader: { backgroundColor: "#F2F7F9", borderTopWidth: 0 }, peopleCell: { paddingHorizontal: 6 }, nameCell: { flex: 1.4, minWidth: 170 }, classCell: { flex: 0.7, minWidth: 90 }, dateCell: { flex: 0.8, minWidth: 105 }, emailCell: { flex: 1.4, minWidth: 190 }, actionCell: { width: 85, paddingHorizontal: 6 }, headerText: { color: palette.navy, fontWeight: "900", fontSize: 12 }, tableText: { color: "#587180", fontSize: 13 },
+  plannerHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }, headingCompact: { color: palette.navy, fontWeight: "900", fontSize: 20 }, copyCompact: { color: "#587180", marginTop: 4, lineHeight: 19 }, plannerChevron: { color: palette.navy, fontWeight: "900", fontSize: 17 }, plannerBody: { marginTop: 12, borderTopWidth: 1, borderTopColor: "#E5EDF1", paddingTop: 4 },
 });

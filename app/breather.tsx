@@ -60,7 +60,7 @@ export default function BreatherScreen() {
   const [breathingStarted, setBreathingStarted] = useState(false);
   const [breathingRemaining, setBreathingRemaining] = useState(activity.kind === "breathe" ? activity.durationSeconds : 0);
 
-  const resolvedSubject = useMemo(() => getSubjectById(params.subjectId, language), [language, params.subjectId]);
+  const resolvedSubject = useMemo(() => getSubjectById(params.subjectId, language, profile), [language, params.subjectId, profile]);
   const subject = resolvedSubject ?? (params.subjectName ? { name: params.subjectName } : null);
   const fallbackContent = useMemo(
     () => getBreatherContent(params.subjectId ?? "", level, successfulSessionCount, language),

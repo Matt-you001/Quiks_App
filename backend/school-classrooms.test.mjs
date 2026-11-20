@@ -109,3 +109,67 @@ test("school activity grade terminology does not restrict classroom names", asyn
   const actor = schoolClassroomProfile(teacherMembership, "children");
   assert.equal((await store.createClassroom(actor, "Any teacher-chosen name", "children")).className, "Any teacher-chosen name");
 });
+
+test("administrator review keeps questions from students until approval and supports requested changes", async () => {
+  const { classroom: c } = await adminCall("create", { className: "Reviewed Class", appVariant: "teens", teacherMembershipId: "teacher", codePolicy: "shared" });
+  const teacherBody = await auth("claim", members.teacher, "teens", { classCode: c.teacherAccessCode });
+  await store.manageTeacherSchoolClass("claim", teacherBody.teacherProfile, teacherBody);
+  const joining = await auth("join", members.student, "teens", { classCode: c.classCode });
+  await store.requestJoinClass(joining.studentProfile, c.classCode, "teens");
+  const pendingMember = (await adminCall("details", { classId: c.classId })).members.find(m => m.role === "student");
+  await store.respondToMembershipRequest(teacherBody.teacherProfile, c.classId, pendingMember.membershipId, "approve", "teens");
+
+  const created = await store.createClassroomActivity({
+    teacherProfile: teacherBody.teacherProfile,
+    classId: c.classId,
+    title: "Reviewed Biology",
+    type: "assignment",
+    subject: { id: "biology", name: "Biology" },
+    questions: [{ id: "cell", prompt: "What is a cell?", options: ["A basic unit of life", "A planet"], answer: "A basic unit of life" }],
+    administratorReviewRequired: true,
+  }, "teens");
+
+  assert.equal(created.reviewStatus, "pending_review");
+  assert.equal((await store.listActivitiesForProfile(joining.studentProfile, "teens")).some(a => a.activityId === created.activityId), false);
+  await assert.rejects(store.getActivityDetails(joining.studentProfile, created.activityId, "teens"), /awaiting school administrator review/);
+  await assert.rejects(store.submitActivity(joining.studentProfile, created.activityId, { answers: [], timeTakenSeconds: 1 }, "teens"), /awaiting school administrator approval/);
+
+  await adminCall("review-activity", { classId: c.classId, activityId: created.activityId, decision: "request_changes", comment: "Replace the second option." });
+  let teacherView = (await store.listActivitiesForProfile(teacherBody.teacherProfile, "teens")).find(a => a.activityId === created.activityId);
+  assert.equal(teacherView.reviewStatus, "changes_requested");
+  assert.equal(teacherView.reviewComment, "Replace the second option.");
+
+  const details = await store.getActivityDetails(teacherBody.teacherProfile, created.activityId, "teens");
+  await store.updateClassroomActivity({
+    teacherProfile: teacherBody.teacherProfile,
+    classId: c.classId,
+    activityId: created.activityId,
+    title: "Reviewed Biology",
+    type: "assignment",
+    subject: { id: "biology", name: "Biology" },
+    questions: details.questions.map(q => ({ ...q, options: ["A basic unit of life", "A type of rock"] })),
+    administratorReviewRequired: true,
+  }, "teens");
+  teacherView = (await store.listActivitiesForProfile(teacherBody.teacherProfile, "teens")).find(a => a.activityId === created.activityId);
+  assert.equal(teacherView.reviewStatus, "pending_review");
+
+  await adminCall("review-activity", { classId: c.classId, activityId: created.activityId, decision: "approve" });
+  teacherView = (await store.listActivitiesForProfile(teacherBody.teacherProfile, "teens")).find(a => a.activityId === created.activityId);
+  assert.equal(teacherView.reviewStatus, "approved");
+  assert.equal((await store.listActivitiesForProfile(joining.studentProfile, "teens")).some(a => a.activityId === created.activityId), false);
+  await store.publishApprovedClassroomActivity(teacherBody.teacherProfile, created.activityId, "teens");
+  const studentActivities = await store.listActivitiesForProfile(joining.studentProfile, "teens");
+  assert.equal(studentActivities.find(a => a.activityId === created.activityId)?.reviewStatus, "published");
+
+  const adminPublished = await store.createClassroomActivity({
+    teacherProfile: teacherBody.teacherProfile,
+    classId: c.classId,
+    title: "Administrator publishes",
+    type: "assignment",
+    subject: { id: "biology", name: "Biology" },
+    questions: [{ id: "q2", prompt: "Which organelle contains DNA?", options: ["Nucleus", "Ribosome"], answer: "Nucleus" }],
+    administratorReviewRequired: true,
+  }, "teens");
+  await adminCall("review-activity", { classId: c.classId, activityId: adminPublished.activityId, decision: "approve_and_publish" });
+  assert.equal((await store.listActivitiesForProfile(joining.studentProfile, "teens")).find(a => a.activityId === adminPublished.activityId)?.reviewStatus, "published");
+});

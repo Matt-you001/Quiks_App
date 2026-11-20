@@ -4,6 +4,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import { useState } from "react";
 import { Alert, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { extractDocxText } from "../lib/question-document";
+import { rt } from "../lib/recent-i18n";
 import { palette } from "../lib/theme";
 import { searchPastQuestions, submitPastQuestions } from "../services/ai";
 import type { PastQuestionAttachmentInput, PastQuestionSet, UserProfile } from "../types/app";
@@ -27,7 +28,7 @@ async function webFileBase64(file: File) {
   return btoa(binary);
 }
 
-function PastQuestionResults({ sets }: { sets: PastQuestionSet[] }) {
+function PastQuestionResults({ sets, language }: { sets: PastQuestionSet[]; language: UserProfile["language"] }) {
   return (
     <View style={styles.results}>
       {sets.map((set) => (
@@ -38,7 +39,7 @@ function PastQuestionResults({ sets }: { sets: PastQuestionSet[] }) {
             <View key={question.id || `${set.id}-${index}`} style={styles.questionCard}>
               <Text style={styles.prompt}>{question.number || index + 1}. {question.prompt}</Text>
               {question.options.map((option, optionIndex) => <Text key={`${question.id}-option-${optionIndex}`} style={styles.option}>{String.fromCharCode(65 + optionIndex)}. {option}</Text>)}
-              <Text style={styles.answerLabel}>Answer</Text>
+              <Text style={styles.answerLabel}>{rt(language, "answer")}</Text>
               <Text style={styles.answer}>{question.answer}</Text>
               <Text style={styles.explanation}>{question.explanation}</Text>
             </View>
@@ -50,6 +51,7 @@ function PastQuestionResults({ sets }: { sets: PastQuestionSet[] }) {
 }
 
 export function PastQuestionLibrary({ profile, canGenerate, onGenerationUsed, onLimitReached }: Props) {
+  const language = profile?.language ?? "en";
   const [examTitle, setExamTitle] = useState("");
   const [subject, setSubject] = useState("");
   const [year, setYear] = useState("");
@@ -140,36 +142,36 @@ export function PastQuestionLibrary({ profile, canGenerate, onGenerationUsed, on
   return (
     <View style={styles.card}>
       <View style={styles.headingRow}>
-        <View style={styles.headingText}><Text style={styles.title}>Past Q&A</Text><Text style={styles.hint}>Upload or paste a past paper to receive worked answers.</Text></View>
-        <Pressable accessibilityLabel="Search past questions" onPress={() => { setSearchOpen((value) => !value); setSearchResults(null); }} style={styles.searchIcon}>
+        <View style={styles.headingText}><Text style={styles.title}>{rt(language, "pastQA")}</Text><Text style={styles.hint}>{rt(language, "pastQAHint")}</Text></View>
+        <Pressable accessibilityLabel={rt(language, "searchPastQuestions")} onPress={() => { setSearchOpen((value) => !value); setSearchResults(null); }} style={styles.searchIcon}>
           <MaterialIcons name="search" size={25} color={palette.white} />
         </Pressable>
       </View>
       {searchOpen ? (
         <View style={styles.searchPanel}>
-          <TextInput value={searchQuery} onChangeText={setSearchQuery} onSubmitEditing={search} returnKeyType="search" placeholder="Search exam, year, subject or question" placeholderTextColor="#7C8EA3" style={[styles.input, styles.searchInput]} />
-          <PrimaryButton label="Search" onPress={search} loading={searching} compact />
-          {searchResults?.length === 0 ? <Text style={styles.empty}>Past Question not available</Text> : null}
-          {searchResults?.length ? <PastQuestionResults sets={searchResults} /> : null}
+          <TextInput value={searchQuery} onChangeText={setSearchQuery} onSubmitEditing={search} returnKeyType="search" placeholder={rt(language, "searchPastPlaceholder")} placeholderTextColor="#7C8EA3" style={[styles.input, styles.searchInput]} />
+          <PrimaryButton label={rt(language, "search")} onPress={search} loading={searching} compact />
+          {searchResults?.length === 0 ? <Text style={styles.empty}>{rt(language, "pastQuestionUnavailable")}</Text> : null}
+          {searchResults?.length ? <PastQuestionResults sets={searchResults} language={language} /> : null}
         </View>
       ) : null}
 
-      <Text style={styles.label}>Exam title</Text>
+      <Text style={styles.label}>{rt(language, "examTitle")}</Text>
       <TextInput value={examTitle} onChangeText={setExamTitle} placeholder="e.g. Cambridge IGCSE" placeholderTextColor="#7C8EA3" style={styles.input} />
-      <Text style={styles.label}>Subject</Text>
+      <Text style={styles.label}>{rt(language, "subject")}</Text>
       <TextInput value={subject} onChangeText={setSubject} placeholder="e.g. Biology" placeholderTextColor="#7C8EA3" style={styles.input} />
-      <Text style={styles.label}>Year</Text>
+      <Text style={styles.label}>{rt(language, "year")}</Text>
       <TextInput value={year} onChangeText={setYear} placeholder="e.g. 2025" placeholderTextColor="#7C8EA3" keyboardType="number-pad" style={styles.input} />
-      <Text style={styles.label}>Paste past questions</Text>
-      <TextInput value={questionText} onChangeText={setQuestionText} multiline textAlignVertical="top" placeholder="Paste the questions here, or upload a document below." placeholderTextColor="#7C8EA3" style={[styles.input, styles.textArea]} />
-      <PrimaryButton label="Upload past-question document" variant="secondary" onPress={chooseDocument} style={styles.uploadButton} />
+      <Text style={styles.label}>{rt(language, "pastePastQuestions")}</Text>
+      <TextInput value={questionText} onChangeText={setQuestionText} multiline textAlignVertical="top" placeholder={rt(language, "pasteQuestionsPlaceholder")} placeholderTextColor="#7C8EA3" style={[styles.input, styles.textArea]} />
+      <PrimaryButton label={rt(language, "uploadPastDocument")} variant="secondary" onPress={chooseDocument} style={styles.uploadButton} />
       {attachment ? <View style={styles.fileRow}><MaterialIcons name="description" size={20} color={palette.navy} /><Text numberOfLines={1} style={styles.fileName}>{attachment.name}</Text><Pressable onPress={() => setAttachment(undefined)}><MaterialIcons name="close" size={22} color="#B42318" /></Pressable></View> : null}
       <View style={styles.consentRow}>
         <Switch value={shareConfirmed} onValueChange={setShareConfirmed} trackColor={{ false: "#CCD6DF", true: palette.aqua }} />
-        <Text style={styles.consent}>I confirm I have permission to share this material.</Text>
+        <Text style={styles.consent}>{rt(language, "permissionConfirm")}</Text>
       </View>
-      <PrimaryButton label="Submit" onPress={solve} loading={loading} style={styles.solveButton} />
-      {solved.length ? <PastQuestionResults sets={solved} /> : null}
+      <PrimaryButton label={rt(language, "submit")} onPress={solve} loading={loading} style={styles.solveButton} />
+      {solved.length ? <PastQuestionResults sets={solved} language={language} /> : null}
     </View>
   );
 }

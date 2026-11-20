@@ -94,6 +94,39 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const styleId = "quiks-desktop-scrollbar-style";
+    if (document.getElementById(styleId)) return;
+    const style = document.createElement("style");
+    style.id = styleId;
+    style.textContent = `
+      #quiks-page-scroll {
+        scrollbar-gutter: stable;
+        scrollbar-width: auto;
+        scrollbar-color: ${palette.navy} rgba(255, 255, 255, 0.55);
+      }
+      #quiks-page-scroll::-webkit-scrollbar {
+        width: 14px;
+      }
+      #quiks-page-scroll::-webkit-scrollbar-track {
+        background: rgba(255, 255, 255, 0.55);
+        border-radius: 999px;
+      }
+      #quiks-page-scroll::-webkit-scrollbar-thumb {
+        background: ${palette.navy};
+        border: 3px solid rgba(255, 255, 255, 0.8);
+        border-radius: 999px;
+        min-height: 48px;
+      }
+      #quiks-page-scroll::-webkit-scrollbar-thumb:hover {
+        background: ${palette.aqua};
+      }
+    `;
+    document.head.appendChild(style);
+    return () => style.remove();
+  }, []);
+
+  useEffect(() => {
     void readAppState().then((state) => preloadAppOpenAd(state.subscriptionTier));
 
     const subscription = AppState.addEventListener("change", (nextState) => {

@@ -49,7 +49,8 @@ function extractOutputText(payload) {
 export async function draftSchoolReportComment(report, fetcher = fetch) {
   const fallback = fallbackComment(report);
   const apiKey = String(process.env.OPENAI_API_KEY ?? "").trim();
-  const model = String(process.env.OPENAI_MODEL ?? "gpt-4.1-mini").trim();
+  const model = String(process.env.OPENAI_MODEL ?? "gpt-6-luna").trim();
+  const reasoningEffort = String(process.env.OPENAI_REASONING_EFFORT ?? "low").trim() || "low";
   if (!apiKey) return { comment: fallback, generatedBy: "fallback" };
 
   const summary = scoreSummary(report);
@@ -61,6 +62,7 @@ export async function draftSchoolReportComment(report, fetcher = fetch) {
       body: JSON.stringify({
         model,
         store: false,
+        reasoning: { effort: reasoningEffort },
         instructions: [
           "Write one concise class teacher's comment for a student academic report.",
           "Base it only on the supplied scores. Mention a genuine strength and a constructive next step where the data supports them.",
