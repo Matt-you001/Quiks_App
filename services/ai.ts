@@ -43,6 +43,8 @@ import type {
   ClassroomDeleteResponse,
   ClassroomLessonNoteAttachmentRequest,
   ClassroomLessonNoteAttachmentResponse,
+  LessonNoteAttachmentInput,
+  UserProfile,
   ClassroomLessonNoteCreateRequest,
   ClassroomLessonNoteDeleteRequest,
   ClassroomLessonNoteListRequest,
@@ -1424,6 +1426,12 @@ export async function deleteClassroomActivity(
   request: ClassroomActivityDeleteRequest
 ): Promise<ClassroomDeleteResponse> {
   return postJson("/classroom/assignments/delete", withVariantMeta(request));
+}
+
+export async function importClassroomLessonNoteText(request: {
+  teacherProfile: UserProfile;
+} & ({ classId: string; attachment: LessonNoteAttachmentInput } | { noteId: string })): Promise<{ content: string; truncated: boolean }> {
+  return postJson("/classroom/lesson-notes/import-text", withVariantMeta(request));
 }
 
 export async function refineClassroomLessonNote(

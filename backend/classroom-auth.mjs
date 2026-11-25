@@ -94,7 +94,7 @@ export async function authenticateClassroomRequest(request, path, body, dependen
     const check = dependencies.feature ?? assertInstitutionalFeature;
     await check(principal, actor.schoolId, "classroom", variant);
     if (path.includes("lesson-notes")) await check(principal, actor.schoolId, "lessonNotes", variant);
-    if (path.endsWith("/candidates") || path.endsWith("/refine") || path.endsWith("/lesson-notes/activity/create")) await check(principal, actor.schoolId, "ai", variant);
+    if (path.endsWith("/candidates") || path.endsWith("/refine") || path.endsWith("/lesson-notes/import-text") || path.endsWith("/lesson-notes/activity/create")) await check(principal, actor.schoolId, "ai", variant);
   }
   const trusted = { ...body, [key]: actor, appVariant: variant };
   const context = await authorize(path, trusted, actor, key);

@@ -7,6 +7,7 @@ import { CLASSROOM_RESET_VERSION, migrateClassroomTestData } from "./classroom-m
 import { captureSchoolResult, backfillSchoolResults, processSchoolResults } from "./school-results.mjs";
 import { schoolClassroomOperation, teacherSchoolClassOperation, newClassCode } from "./school-classrooms.mjs";
 import { createOfflineExamPackages } from "./offline-exam-packages.mjs";
+import { validateLessonNoteAttachment } from "./lesson-note-documents.mjs";
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const configuredStorePath = String(process.env.CLASSROOM_STORE_PATH ?? "").trim();
@@ -337,18 +338,6 @@ function getSortedChatMessages(store, classId) {
     .filter((message) => message.classId === classId)
     .sort((left, right) => left.createdAt - right.createdAt)
     .slice(-300);
-}
-
-function validateLessonNoteAttachment(attachment) {
-  if (!attachment?.dataBase64) return;
-  const allowedTypes = new Set([
-    "application/pdf",
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "text/plain",
-  ]);
-  if (!allowedTypes.has(String(attachment.mimeType ?? ""))) throw new Error("Upload a PDF, Word, or text lesson-note file.");
-  if (attachment.dataBase64.length > 7_500_000) throw new Error("The lesson-note attachment must be 5 MB or smaller.");
 }
 
 function normalizeLessonNoteIllustrations(value) {
@@ -1321,7 +1310,7 @@ export async function createLessonNote(payload, appVariant) {
     if (!title || !content) throw new Error("Lesson-note title and content are required.");
     if (content.length > 50000) throw new Error("Lesson-note content can contain up to 50,000 characters.");
     const attachment = payload.attachment;
-    validateLessonNoteAttachment(attachment);
+    const attachmentFormat = attachment ? validateLessonNoteAttachment(attachment) : null;
     const noteId = randomUUID();
     const now = Date.now();
     store.lessonNotes[noteId] = {
@@ -1339,7 +1328,7 @@ export async function createLessonNote(payload, appVariant) {
       teacherProfileId: teacherProfile.id,
       teacherName: teacherProfile.name,
       attachmentName: attachment?.name ? String(attachment.name) : undefined,
-      attachmentMimeType: attachment?.mimeType ? String(attachment.mimeType) : undefined,
+      attachmentMimeType: attachmentFormat?.mimeType,
       attachmentSize: Number(attachment?.size ?? 0) || undefined,
       attachmentDataBase64: attachment?.dataBase64 ? String(attachment.dataBase64) : undefined,
       createdAt: now,
@@ -1363,9 +1352,9 @@ export async function updateLessonNote(payload, appVariant) {
     if (typeof payload.content === "string") note.content = cleanStoredLessonNoteText(payload.content);
     if (Array.isArray(payload.illustrations)) note.illustrations = normalizeLessonNoteIllustrations(payload.illustrations);
     if (payload.attachment?.dataBase64) {
-      validateLessonNoteAttachment(payload.attachment);
+      const attachmentFormat = validateLessonNoteAttachment(payload.attachment);
       note.attachmentName = String(payload.attachment.name ?? "lesson-note");
-      note.attachmentMimeType = String(payload.attachment.mimeType ?? "application/octet-stream");
+      note.attachmentMimeType = attachmentFormat.mimeType;
       note.attachmentSize = Number(payload.attachment.size ?? 0) || undefined;
       note.attachmentDataBase64 = String(payload.attachment.dataBase64);
     }

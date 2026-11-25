@@ -11,6 +11,7 @@ import {
   createActivityFromClassroomLessonNote,
   deleteClassroomLessonNote,
   getClassroomLessonNoteAttachment,
+  importClassroomLessonNoteText,
   generateLessonNoteActivityCandidates,
   listClassroomLessonNotes,
   refineClassroomLessonNote,
@@ -88,6 +89,11 @@ function lessonNoteListTitle(note: ClassroomLessonNote) {
   return note.title;
 }
 
+function readableNoteText(value: string) {
+  const text = value.trim();
+  return /^Attached lesson note:[^\r\n]*$/i.test(text) ? "" : text;
+}
+
 function addMonths(date: Date, count: number) {
   return new Date(date.getFullYear(), date.getMonth() + count, 1);
 }
@@ -156,6 +162,10 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
   const [refinementLevel, setRefinementLevel] = useState<LessonNoteRefinementLevel>("none");
   const [illustrations, setIllustrations] = useState<ClassroomLessonNote["illustrations"]>([]);
   const [attachment, setAttachment] = useState<LessonNoteAttachmentInput | undefined>();
+  const [savedAttachmentName, setSavedAttachmentName] = useState<string | undefined>();
+  const [importingText, setImportingText] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
+  const [attachmentImported, setAttachmentImported] = useState(false);
   const [reviewReady, setReviewReady] = useState(false);
   const [refinementDropdownOpen, setRefinementDropdownOpen] = useState(false);
   const [studentAccess, setStudentAccess] = useState<LessonNoteStudentAccess>("read_only");
@@ -229,43 +239,62 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
     setRefinementLevel("none");
     setIllustrations([]);
     setAttachment(undefined);
+    setSavedAttachmentName(undefined);
+    setImportMessage("");
+    setAttachmentImported(false);
     setReviewReady(false);
     setRefinementDropdownOpen(false);
     setStudentAccess("read_only");
   };
 
+  const importAttachment = async (file?: LessonNoteAttachmentInput) => {
+    if (!file && !editingNoteId) return;
+    setImportingText(true);
+    setImportMessage("");
+    try {
+      const result = await importClassroomLessonNoteText(file
+        ? { teacherProfile: profile, classId, attachment: file }
+        : { teacherProfile: profile, noteId: editingNoteId! });
+      setContent((current) => [readableNoteText(current), result.content].filter(Boolean).join("\n\n"));
+      setReviewReady(false);
+      setAttachmentImported(true);
+      setImportMessage(result.truncated ? "Imported the first 50,000 characters. Split longer notes before importing the rest." : "Text imported. Review it before saving or publishing.");
+    } catch (caught) {
+      setImportMessage(caught instanceof Error ? caught.message : "The file could not be read. You can paste the lesson text instead.");
+    } finally {
+      setImportingText(false);
+    }
+  };
+
   const chooseAttachment = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain"],
-      copyToCacheDirectory: true,
-    });
-    if (result.canceled) return;
-    const asset = result.assets[0];
-    if ((asset.size ?? 0) > 5 * 1024 * 1024) {
-      Alert.alert("File too large", "Choose a lesson-note file that is 5 MB or smaller.");
-      return;
-    }
-    let dataBase64 = "";
-    if (Platform.OS === "web" && asset.file) {
-      dataBase64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error("The selected file could not be read."));
-        reader.onload = () => resolve(String(reader.result ?? "").split(",")[1] ?? "");
-        reader.readAsDataURL(asset.file!);
+    setImportingText(true);
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ["application/pdf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "text/plain"],
+        copyToCacheDirectory: true,
       });
-    } else {
-      dataBase64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
-    }
-    setAttachment({ name: asset.name, mimeType: asset.mimeType ?? "application/octet-stream", size: asset.size ?? 0, dataBase64 });
-    if ((asset.mimeType === "text/plain" || asset.name.toLowerCase().endsWith(".txt")) && !content.trim()) {
-      try {
-        const plainText = Platform.OS === "web" && asset.file
-          ? await asset.file.text()
-          : await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.UTF8 });
-        setContent(plainText);
-      } catch {
-        // The attachment remains usable even when its text cannot be prefilled.
-      }
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if ((asset.size ?? 0) > 5 * 1024 * 1024) throw new Error("Choose a lesson-note file that is 5 MB or smaller.");
+      const dataBase64 = Platform.OS === "web" && asset.file
+        ? await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onerror = () => reject(new Error("The selected file could not be read."));
+          reader.onload = () => resolve(String(reader.result ?? "").split(",")[1] ?? "");
+          reader.readAsDataURL(asset.file!);
+        })
+        : await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+      if (!dataBase64 || dataBase64.length > 6990508) throw new Error("Choose a nonempty lesson-note file that is 5 MB or smaller.");
+      const file = { name: asset.name, mimeType: asset.mimeType ?? "application/octet-stream", size: asset.size ?? 0, dataBase64 };
+      setAttachment(file);
+      setAttachmentImported(false);
+      setReviewReady(false);
+      setImportMessage("");
+      if (!readableNoteText(content)) await importAttachment(file);
+    } catch (caught) {
+      setImportMessage(caught instanceof Error ? caught.message : "The selected file could not be opened.");
+    } finally {
+      setImportingText(false);
     }
   };
 
@@ -294,7 +323,12 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
       Alert.alert("Readable content needed", "Read Only notes must include content that students can read inside Quiks. Paste the note content before publishing.");
       return;
     }
-    const resolvedContent = cleanNoteText(content.trim()) || (attachment ? `Attached lesson note: ${attachment.name}` : "");
+    const fileName = attachment?.name ?? savedAttachmentName;
+    const resolvedContent = cleanNoteText(content.trim()) || (fileName ? `Attached lesson note: ${fileName}` : "");
+    if (resolvedContent.length > 50000) {
+      setImportMessage("Lesson notes can contain up to 50,000 characters. Shorten the text before saving.");
+      return;
+    }
     const resolvedTitle = cleanNoteText(title.trim() || derivedNoteTitle(subject, topic));
     if (!resolvedContent) {
       Alert.alert("Note details needed", "Enter note content, or attach a lesson-note file.");
@@ -318,11 +352,15 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
   };
 
   const editNote = (note: ClassroomLessonNote) => {
+    setAttachment(undefined);
+    setSavedAttachmentName(note.attachmentName);
+    setAttachmentImported(false);
+    setImportMessage("");
     setEditingNoteId(note.noteId);
     setTitle(note.title);
     setSubject(note.subject ?? "");
     setTopic(note.topic ?? "");
-    setContent(note.content);
+    setContent(readableNoteText(note.content));
     setRefinementLevel(note.refinementLevel);
     setIllustrations(note.illustrations ?? []);
     setReviewReady(true);
@@ -563,9 +601,13 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
             <TextInput value={topic} onChangeText={setTopic} placeholder="Topic" placeholderTextColor="#8092A7" style={[styles.input, styles.flexInput]} />
           </View>
           <TextInput value={content} onChangeText={setContent} placeholder="Type or paste the lesson note here..." placeholderTextColor="#8092A7" style={[styles.input, styles.contentInput]} multiline textAlignVertical="top" />
-          <PrimaryButton label={attachment ? `Attached: ${attachment.name}` : editingNoteId ? "Replace attachment" : "Upload PDF, Word, or text note"} variant="secondary" onPress={() => void chooseAttachment()} />
-          <Text style={styles.optionHint}>Paste the note content above for in-app reading and AI refinement. Text files are filled in automatically; PDF and Word files remain available as attachments.</Text>
+          <PrimaryButton label={attachment || savedAttachmentName ? "Replace attachment" : "Upload lesson file"} variant="secondary" onPress={() => void chooseAttachment()} loading={importingText} disabled={working} />
+          <Text style={styles.optionHint}>PDF, Word (.docx), PowerPoint (.pptx), or plain text, up to 5 MB. Imported text appears in the editor and can be used to create activities. The original file keeps its layout and images. For older .doc or .ppt files, convert to .docx, .pptx, or PDF first.</Text>
           {attachment ? <Text style={styles.attachmentMeta}>{attachment.name} · {bytesToLabel(attachment.size)}</Text> : null}
+          {!attachment && savedAttachmentName ? <Text style={styles.attachmentMeta}>Saved attachment: {savedAttachmentName}</Text> : null}
+          {importingText ? <Text accessibilityLiveRegion="polite" style={styles.helper}>Reading lesson file…</Text> : null}
+          {importMessage ? <Text accessibilityLiveRegion="polite" style={styles.helper}>{importMessage}</Text> : null}
+          {(attachment || savedAttachmentName) && !attachmentImported && !importingText ? <PrimaryButton label={content.trim() ? "Append file text" : "Import file text"} variant="secondary" onPress={() => void importAttachment(attachment)} disabled={working} /> : null}
 
           <Text style={styles.label}>Refinement level</Text>
           <Pressable style={styles.dropdownTrigger} onPress={() => setRefinementDropdownOpen((current) => !current)}>
@@ -584,8 +626,8 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
               ))}
             </View>
           ) : null}
-          {refinementLevel !== "none" ? <PrimaryButton label="Refine and review" onPress={() => void refineNote()} loading={working} /> : null}
-          {refinementLevel === "none" && !reviewReady ? <PrimaryButton label="Review note" onPress={() => content.trim() || attachment ? setReviewReady(true) : Alert.alert("Note details needed", "Enter or upload lesson-note content first.")} /> : null}
+          {refinementLevel !== "none" ? <PrimaryButton label="Refine and review" onPress={() => void refineNote()} loading={working} disabled={importingText} /> : null}
+          {refinementLevel === "none" && !reviewReady ? <PrimaryButton label="Review note" onPress={() => content.trim() || attachment || savedAttachmentName ? setReviewReady(true) : Alert.alert("Note details needed", "Enter or upload lesson-note content first.")} disabled={importingText} /> : null}
           {reviewReady || editingNoteId ? (
             <>
               {(illustrations ?? []).length ? (
@@ -609,9 +651,9 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
               </View>
               <Text style={styles.optionHint}>{studentAccess === "read_only" ? "Students can read the note in Quiks, but cannot download its attachment." : "Students can read the note and download its attachment."}</Text>
               <View style={styles.actionRow}>
-                <PrimaryButton label="Save draft" variant="secondary" onPress={() => void saveNote("draft")} loading={working} style={styles.actionButton} />
-                <PrimaryButton label={editingNoteId ? "Save and publish" : "Publish for students"} onPress={() => void saveNote("published")} loading={working} style={styles.actionButton} />
-                {editingNoteId ? <PrimaryButton label="Cancel edit" variant="ghost" onPress={resetForm} style={styles.actionButton} /> : null}
+                <PrimaryButton label="Save draft" variant="secondary" onPress={() => void saveNote("draft")} loading={working} disabled={importingText} style={styles.actionButton} />
+                <PrimaryButton label={editingNoteId ? "Save and publish" : "Publish for students"} onPress={() => void saveNote("published")} loading={working} disabled={importingText} style={styles.actionButton} />
+                {editingNoteId ? <PrimaryButton label="Cancel edit" variant="ghost" onPress={resetForm} disabled={importingText || working} style={styles.actionButton} /> : null}
               </View>
             </>
           ) : null}
@@ -638,7 +680,7 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
           <PrimaryButton label={viewingNoteId === note.noteId ? "Close note" : "View note"} variant="secondary" onPress={() => setViewingNoteId((current) => current === note.noteId ? null : note.noteId)} compact />
           {viewingNoteId === note.noteId ? (
           <>
-          <Text style={styles.noteContent}>{cleanNoteText(note.content)}</Text>
+          <Text style={styles.noteContent}>{cleanNoteText(readableNoteText(note.content)) || (isTeacher ? "This note has no readable text yet. Edit it and select Import file text." : "There is no in-app text for this lesson note.")}</Text>
           {(note.illustrations ?? []).map((illustration, index) => (
             <View key={`${note.noteId}-illustration-${index}`} style={styles.illustration}>
               <View style={styles.illustrationHeading}>
@@ -663,8 +705,8 @@ export function ClassroomLessonNotes({ profile, classId, className, onActivityCr
             <>
               <View style={styles.actionRow}>
                 <PrimaryButton label="Create Activity" onPress={() => openActivityCreator(note)} style={styles.actionButton} compact />
-                <PrimaryButton label="Edit" variant="secondary" onPress={() => editNote(note)} style={styles.actionButton} compact />
-                <PrimaryButton label="Delete" variant="ghost" onPress={() => removeNote(note)} style={styles.actionButton} compact />
+                <PrimaryButton label="Edit" variant="secondary" onPress={() => editNote(note)} disabled={importingText} style={styles.actionButton} compact />
+                <PrimaryButton label="Delete" variant="ghost" onPress={() => removeNote(note)} disabled={importingText} style={styles.actionButton} compact />
               </View>
               {activityNoteId === note.noteId ? (
                 <View style={styles.activityCreator}>
