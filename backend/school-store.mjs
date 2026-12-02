@@ -5,6 +5,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAcademicPackageEntitlements, getAdministrationLicenceEntitlement, listActiveAcademicPackageCodes } from "./school-admin-grants.mjs";
 import { sendOperationalAlert } from "./school-email.mjs";
+import { applyScheduledProgression, changeSchoolGrade, currentGrade, progressionCandidates, progressionError } from "./school-progression.mjs";
+import { withSchoolTransaction } from "./postgres.mjs";
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 const configuredStorePath = String(process.env.SCHOOL_STORE_PATH ?? "").trim();
@@ -1342,6 +1344,166 @@ export async function updateSchoolClassNaming(principal, schoolId, classNaming) 
   });
 }
 
+const registryPrefix = "registry:";
+const registryProgression = (id) => typeof id === "string" && id.startsWith(registryPrefix);
+const executingProgressions = new Set();
+
+async function requireProgressionLicence(school) {
+  if (!school || school.archivedAt) throw progressionError("This school is unavailable.", 403);
+  const licence = await getAdministrationLicenceEntitlement(school.id);
+  if (licence.status !== "active" || !licence.activeModules.includes("operations.foundation")) {
+    throw progressionError(licence.status === "unavailable"
+      ? "The administration licence could not be verified temporarily. Please retry."
+      : "An active Operations Foundation licence is required for class progression.", licence.status === "unavailable" ? 503 : 403);
+  }
+}
+
+async function registryProgressionStudents(client, schoolId, lock = false, personId = null) {
+  const { rows } = await client.query(
+    `SELECT id, given_name, family_name, custom_fields FROM quiks_school_people
+      WHERE school_id = $1 AND person_type = 'student' AND status = 'active'${personId ? " AND id = $2" : ""} ORDER BY id${lock ? " FOR UPDATE" : ""}`, personId ? [schoolId, personId] : [schoolId]);
+  return rows.map((row) => ({
+    membershipId: registryPrefix + row.id, displayName: `${row.given_name} ${row.family_name}`,
+    role: "student", status: "active", profileData: { grade: row.custom_fields?.className },
+    gradeChangedAt: row.custom_fields?.classProgressionRevision ?? 0, appliedRun: row.custom_fields?.classProgressionRunId,
+  }));
+}
+
+async function updateRegistryGrade(client, schoolId, entry, timestamp, actorId, session, runId = null) {
+  const id = entry.membershipId.slice(registryPrefix.length);
+  await client.query(
+    `UPDATE quiks_school_people SET custom_fields = custom_fields || $3::jsonb, updated_at = now()
+      WHERE school_id = $1 AND id = $2 AND person_type = 'student' AND status = 'active'`,
+    [schoolId, id, JSON.stringify({ className: entry.to, classProgressionRevision: timestamp, classProgressionRunId: runId })]);
+  await client.query(
+    `INSERT INTO quiks_audit_events (school_id, actor_principal_id, action, entity_type, entity_id, details)
+      VALUES ($1, $2, 'student.class_changed', 'student', $3, $4::jsonb)`,
+    [schoolId, actorId, id, JSON.stringify({ from: entry.from, to: entry.to, session })]);
+}
+
+async function progressionRoster(store, school) {
+  return [...membershipsForSchool(store, school.id), ...await withSchoolTransaction(school.id, (client) => registryProgressionStudents(client, school.id))];
+}
+
+function progressionView(school, members) {
+  const plan = school.gradeProgression ?? null;
+  const classNaming = normalizeClassNaming(school.classNaming);
+  const candidates = progressionCandidates(members, classNaming.names);
+  const students = members.filter((m) => m.role === "student" && m.status === "active").map((m) => ({
+    membershipId: m.membershipId, displayName: m.displayName, grade: currentGrade(m),
+    source: registryProgression(m.membershipId) ? "registry" : "membership",
+  })).sort((a, b) => a.displayName.localeCompare(b.displayName));
+  if (!plan) return { plan, candidates, classNaming, students };
+  const { entries, ...summary } = plan;
+  return { candidates, classNaming, students, plan: { ...summary, selectedCount: entries.length } };
+}
+
+export async function schoolGradeProgression(principal, schoolId, body) {
+  const access = async (store) => {
+    requireSchoolAdmin(store, schoolId, principal);
+    if (body.action !== "get" && isOwner(principal)) throw progressionError("Only school administrators can operate class progression.", 403);
+    const school = store.schools[schoolId];
+    await requireProgressionLicence(school);
+    return school;
+  };
+  if (body.action === "get") {
+    const store = await ensureStore();
+    const school = await access(store);
+    return progressionView(school, await progressionRoster(store, school));
+  }
+  return mutateStore(async (store) => {
+    const school = await access(store);
+    const members = await progressionRoster(store, school);
+    if (executingProgressions.has(schoolId)) throw progressionError("Promotion is running. Refresh in a moment.", 409);
+    const now = Date.now();
+    const levels = normalizeClassNaming(school.classNaming).names;
+    const plan = school.gradeProgression;
+    if (body.action === "naming") {
+      if (plan?.status === "scheduled") throw progressionError("Cancel scheduled promotion before changing the class levels.", 409);
+      school.classNaming = normalizeClassNaming(body.classNaming);
+      recordAudit(store, principal, "school.class_naming.updated", schoolId, school.classNaming);
+    } else if (body.action === "move") {
+      const student = members.find((member) => member.membershipId === body.membershipId && member.role === "student" && member.status === "active");
+      if (!student) throw progressionError("Choose an active student in this school.");
+      const from = currentGrade(student);
+      if (body.expectedGrade !== from) throw progressionError("The student's class has changed. Refresh and try again.", 409);
+      if (!levels.includes(body.to) || from === body.to) throw progressionError("Choose a different level from the school’s class list.");
+      if (registryProgression(student.membershipId)) {
+        await withSchoolTransaction(schoolId, async (client) => {
+          const [live] = await registryProgressionStudents(client, schoolId, true, student.membershipId.slice(registryPrefix.length));
+          if (!live || currentGrade(live) !== from || live.gradeChangedAt !== student.gradeChangedAt) throw progressionError("The student's class has changed. Refresh and try again.", 409);
+          await updateRegistryGrade(client, schoolId, { membershipId: student.membershipId, from, to: body.to }, now, principal.principalId);
+        });
+        changeSchoolGrade(student, body.to, now);
+      } else {
+        changeSchoolGrade(student, body.to, now);
+        recordAudit(store, principal, "school.student.grade_changed", schoolId, { membershipId: student.membershipId, from, to: body.to });
+      }
+    } else if (body.action === "schedule") {
+      if (plan?.status === "scheduled") throw progressionError("Cancel the existing schedule before creating a new one.", 409);
+      const session = typeof body.session === "string" ? body.session.trim() : "";
+      const runAt = body.runAt;
+      if (!session || session.length > 80 || !Number.isSafeInteger(runAt) || runAt <= now || runAt > now + 550 * 86400000) {
+        throw progressionError("Enter a session name and a future promotion date within the next 18 months.");
+      }
+      const sessionKey = session.toLowerCase().replace(/\s+/g, " ");
+      if (Object.hasOwn(school.completedGradeSessions ?? {}, sessionKey)) throw progressionError("Promotions have already run for this session.", 409);
+      const choices = new Map((Array.isArray(body.students) ? body.students : []).map((entry) => [entry?.membershipId, entry]));
+      const entries = progressionCandidates(members, levels).filter((entry) => {
+        const choice = choices.get(entry.membershipId);
+        return choice?.from === entry.from && choice?.to === entry.to && choice?.revision === entry.revision;
+      });
+      if (!entries.length || entries.length !== choices.size) throw progressionError("The selected placements have changed. Refresh and review the list before scheduling.", 409);
+      school.gradeProgression = { id: randomUUID(), session, sessionKey, status: "scheduled", runAt, entries };
+      recordAudit(store, principal, "school.grade_progression.scheduled", schoolId, { session, runAt, count: entries.length });
+    } else if (body.action === "cancel") {
+      if (plan?.status !== "scheduled" || plan.id !== body.planId) throw progressionError("This schedule is no longer active.", 409);
+      plan.status = "cancelled";
+      recordAudit(store, principal, "school.grade_progression.cancelled", schoolId, { session: plan.session });
+    } else throw progressionError("Unknown class progression action.");
+    return progressionView(school, members);
+  });
+}
+
+let gradeProgressionRunning = false;
+export async function runDueSchoolGradeProgression() {
+  if (gradeProgressionRunning) return;
+  gradeProgressionRunning = true;
+  try {
+    const store = await ensureStore();
+    const now = Date.now();
+    const actor = { principalId: "system:grade-progression", email: "" };
+    for (const school of Object.values(store.schools)) {
+      const plan = school.gradeProgression;
+      if (plan?.status !== "scheduled" || plan.runAt > now || school.archivedAt) continue;
+      try { await requireProgressionLicence(school); } catch { continue; }
+      if (school.gradeProgression !== plan || plan.status !== "scheduled" || school.archivedAt) continue;
+      executingProgressions.add(school.id);
+      try {
+      const levels = normalizeClassNaming(school.classNaming).names;
+      const registryEntries = plan.entries.filter((entry) => registryProgression(entry.membershipId));
+      const registryPromoted = registryEntries.length ? await withSchoolTransaction(school.id, async (client) => {
+        const students = await registryProgressionStudents(client, school.id, true);
+        const applied = new Set(students.filter((student) => student.appliedRun === plan.id).map((student) => student.membershipId));
+        const changes = [];
+        applyScheduledProgression({ ...plan, entries: registryEntries }, students, levels, now, (entry) => changes.push(entry));
+        for (const entry of changes) await updateRegistryGrade(client, school.id, entry, now, actor.principalId, plan.session, plan.id);
+        return registryEntries.filter((entry) => applied.has(entry.membershipId)).length + changes.length;
+      }) : 0;
+      if (applyScheduledProgression(plan, membershipsForSchool(store, school.id), levels, now, ({ membershipId, from, to }) => {
+        recordAudit(store, actor, "school.student.grade_changed", school.id, { membershipId, from, to, session: plan.session });
+      })) {
+        plan.promoted += registryPromoted;
+        plan.skipped -= registryPromoted;
+        school.completedGradeSessions = { ...school.completedGradeSessions, [plan.sessionKey]: now };
+        recordAudit(store, actor, "school.grade_progression.completed", school.id, { session: plan.session, promoted: plan.promoted, skipped: plan.skipped });
+        await persistStore(store);
+      }
+      } finally { executingProgressions.delete(school.id); }
+    }
+  } finally { gradeProgressionRunning = false; }
+}
+
 export async function updateSchoolCurriculum(principal, schoolId, curriculum) {
   return mutateStore(async (store) => {
     requireSchoolAdmin(store, schoolId, principal);
@@ -1415,6 +1577,7 @@ export async function enrolInSchool(principal, payload) {
     );
     ensureSeatAvailable(store, school, role, existing?.membershipId);
     const profileData = validateProfileData(school, role === "school_admin" ? "teacher" : role, payload.profileData, principal);
+    if (role === "student" && existing?.gradeChangedAt && currentGrade(existing)) profileData.grade = currentGrade(existing);
     const now = Date.now();
     const membership = existing ?? {
       membershipId: randomUUID(),

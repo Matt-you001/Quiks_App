@@ -88,6 +88,8 @@ import {
   archiveSchool,
   restoreSchool,
   updateSchoolClassNaming,
+  schoolGradeProgression,
+  runDueSchoolGradeProgression,
   updateSchoolCurriculum,
   updateSchoolLicence,
   updateSchoolRecord,
@@ -4522,6 +4524,11 @@ const server = http.createServer(async (request, response) => {
       return;
     }
 
+    if (url.pathname === "/school/admin/class-progression") {
+      sendJson(response, 200, await schoolGradeProgression(await requireFirebasePrincipal(request), body.schoolId, body));
+      return;
+    }
+
     if (url.pathname === "/school/admin/curriculum") {
       sendJson(response, 200, await updateSchoolCurriculum(await requireFirebasePrincipal(request), body.schoolId, body.curriculum));
       return;
@@ -4848,4 +4855,7 @@ if (postgresInitialization.configured) {
 }
 server.listen(port, () => {
   console.log(`OpenAI proxy listening on http://localhost:${port}`);
+  const checkProgression = () => void runDueSchoolGradeProgression().catch((error) => console.error("School class progression check failed:", error));
+  checkProgression();
+  setInterval(checkProgression, 5 * 60 * 1000).unref();
 });

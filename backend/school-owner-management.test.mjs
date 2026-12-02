@@ -38,6 +38,11 @@ test("academic school-control writes fail closed when package verification is un
   await assert.rejects(store.updateSchoolClassNaming(admin, school.id, { mode: "primary_secondary" }), /temporarily/i);
 });
 
+test("class progression requires a school administrator and verified administration licence", async () => {
+  await assert.rejects(store.schoolGradeProgression(individual, school.id, { action: "get" }), /school administrator/i);
+  await assert.rejects(store.schoolGradeProgression(admin, school.id, { action: "get" }), /administration licence.*temporarily/i);
+});
+
 test("school curriculum writes also require a verified School Package", async () => {
   await assert.rejects(store.updateSchoolCurriculum(admin, school.id, ["Nigerian National Curriculum"]), /temporarily/i);
 });

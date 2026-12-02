@@ -581,6 +581,29 @@ export interface SchoolMembership {
   administrationLicence?: SchoolAdministrationLicenceEntitlement;
 }
 
+export interface SchoolGradeProgressionCandidate {
+  membershipId: string;
+  displayName: string;
+  from: string;
+  to: string;
+  revision: number;
+}
+
+export interface SchoolGradeProgressionState {
+  classNaming: SchoolClassNaming;
+  students: Array<{ membershipId: string; displayName: string; grade: string; source: "registry" | "membership" }>;
+  candidates: SchoolGradeProgressionCandidate[];
+  plan: null | {
+    id: string;
+    session: string;
+    status: "scheduled" | "completed" | "cancelled";
+    runAt: number;
+    selectedCount: number;
+    promoted?: number;
+    skipped?: number;
+  };
+}
+
 export interface SchoolEntitlementSummary {
   schoolId: string;
   schoolName: string;

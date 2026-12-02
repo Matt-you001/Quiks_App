@@ -4,6 +4,7 @@ import * as FileSystem from "expo-file-system/legacy";
 import * as Sharing from "expo-sharing";
 import { SchoolLessonTimetablePlanner } from "./SchoolLessonTimetablePlanner";
 import { SchoolExamTimetablePlanner } from "./SchoolExamTimetablePlanner";
+import { SchoolClassProgressionPanel } from "./SchoolClassProgressionPanel";
 import {
   amendSchoolAttendance,
   archiveSchoolAdministrationPerson,
@@ -24,7 +25,7 @@ import { rt } from "../lib/recent-i18n";
 import { useAppLanguage } from "../lib/use-app-language";
 import type { SchoolAdministrationModuleCode, SchoolAdministrationSettings, SchoolAdministrationSummary, SchoolMembership } from "../types/app";
 
-type Tab = "settings" | "registry" | "attendance" | "planning" | "staff" | "transport" | "audit";
+type Tab = "settings" | "registry" | "progression" | "attendance" | "planning" | "staff" | "transport" | "audit";
 const collectionLabels: Record<keyof SchoolAdministrationSettings["collectionSettings"], string> = {
   studentPhotograph: "Student photographs",
   staffPhotograph: "Staff photographs",
@@ -33,7 +34,7 @@ const collectionLabels: Record<keyof SchoolAdministrationSettings["collectionSet
   medicalDocument: "Medical documents",
 };
 
-export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId: string; memberships: SchoolMembership[] }) {
+export function SchoolAdministrationPanel({ schoolId, memberships, onSchoolUpdated }: { schoolId: string; memberships: SchoolMembership[]; onSchoolUpdated?: () => void }) {
   const language = useAppLanguage();
   const [data, setData] = useState<SchoolAdministrationSummary | null>(null);
   const [tab, setTab] = useState<Tab>("settings");
@@ -132,6 +133,7 @@ export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId:
 
   const tabs: Array<{ id: Tab; label: string; module?: SchoolAdministrationModuleCode }> = [
     { id: "settings", label: rt(language, "setup") }, { id: "registry", label: rt(language, "registry") },
+    { id: "progression", label: "Class progression" },
     { id: "attendance", label: rt(language, "attendance"), module: "operations.attendance" },
     { id: "planning", label: rt(language, "planning"), module: "operations.planning" },
     { id: "staff", label: rt(language, "staff"), module: "operations.staff" },
@@ -167,6 +169,7 @@ export function SchoolAdministrationPanel({ schoolId, memberships }: { schoolId:
         <Pressable style={styles.collapseHeader} onPress={() => setRegisteredPeopleOpen((current) => !current)} accessibilityRole="button" accessibilityState={{ expanded: registeredPeopleOpen }}><View><Text style={styles.subheadingInline}>Registered people</Text><Text style={styles.meta}>{data?.people.filter((person) => person.status !== "archived").length ?? 0} active records</Text></View><Text style={styles.collapseIcon}>{registeredPeopleOpen ? "▲" : "▼"}</Text></Pressable>
         {registeredPeopleOpen ? <ScrollView horizontal showsHorizontalScrollIndicator><View style={styles.peopleTable}><View style={[styles.peopleRow, styles.peopleHeader]}><Text style={[styles.peopleCell, styles.nameCell, styles.headerText]}>Name</Text><Text style={[styles.peopleCell, styles.classCell, styles.headerText]}>Class</Text><Text style={[styles.peopleCell, styles.dateCell, styles.headerText]}>Date</Text><Text style={[styles.peopleCell, styles.emailCell, styles.headerText]}>Email Address</Text>{data?.viewer.role === "school_owner" ? <Text style={[styles.actionCell, styles.headerText]}>Action</Text> : null}</View>{data?.people.filter((person) => person.status !== "archived").map((person) => { const middle = typeof person.customFields?.middleName === "string" ? person.customFields.middleName.trim() : ""; const studentClass = person.personType === "student" && typeof person.customFields?.className === "string" ? person.customFields.className.trim() : ""; return <View key={person.id} style={styles.peopleRow}><View style={[styles.peopleCell, styles.nameCell]}><Text style={styles.label}>{[person.givenName, middle, person.familyName].filter(Boolean).join(" ")}</Text><Text style={styles.meta}>{person.personType}</Text></View><Text style={[styles.peopleCell, styles.classCell, styles.tableText]}>{studentClass || "—"}</Text><Text style={[styles.peopleCell, styles.dateCell, styles.tableText]}>{new Date(person.createdAt).toLocaleDateString()}</Text><Text style={[styles.peopleCell, styles.emailCell, styles.tableText]}>{person.email || "—"}</Text>{data.viewer.role === "school_owner" ? <View style={styles.actionCell}><Pressable style={styles.danger} onPress={() => Alert.alert("Archive record?", "The record will remain available for audit and recovery.", [{ text: "Cancel" }, { text: "Archive", style: "destructive", onPress: () => void perform(() => archiveSchoolAdministrationPerson({ schoolId, personId: person.id }), "The record was archived.") }])}><Text style={styles.dangerText}>Archive</Text></Pressable></View> : null}</View>; })}</View></ScrollView> : null}</View> : null}
 
+      {tab === "progression" ? <SchoolClassProgressionPanel schoolId={schoolId} onSchoolUpdated={() => { void load(); onSchoolUpdated?.(); }}/> : null}
       {tab === "attendance" ? <View style={styles.card}>
         <Text style={styles.heading}>Attendance</Text><TextInput style={styles.input} value={attendanceDate} onChangeText={setAttendanceDate} placeholder="YYYY-MM-DD"/>
         {data?.people.filter((person) => person.personType === "student" && person.status === "active").map((person) => <View key={person.id} style={styles.listRow}><Text style={[styles.label, styles.flex]}>{person.givenName} {person.familyName}</Text><View style={styles.statusRow}>{(["present", "absent", "late", "excused"] as const).map((status) => <Pressable key={status} style={[styles.status, attendance[person.id] === status && styles.statusActive]} onPress={() => setAttendance({ ...attendance, [person.id]: status })}><Text style={attendance[person.id] === status ? styles.primaryText : styles.meta}>{status[0].toUpperCase()}</Text></Pressable>)}</View></View>)}

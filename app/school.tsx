@@ -80,6 +80,7 @@ export default function QuiksSchoolScreen() {
             <View style={styles.flex}>
               <Text style={styles.memberName}>{item.schoolName}</Text>
               <Text style={styles.meta}>{item.role.replace("_", " ")} · {item.status}</Text>
+              {item.role === "student" && item.profileData?.grade ? <Text style={styles.meta}>Current class level: {item.profileData.grade}</Text> : null}
               {!access.allowed ? (
                 <Text style={access.reason === "unavailable" ? styles.unavailableLicence : administrationActive ? styles.packageNotice : styles.expiredLicence}>{administrationActive ? `School Package: ${access.title}. Administration licence: Active. Open the portal to use administration functions.` : `${access.message} The portal remains available so licensed sections can be reviewed.`}</Text>
               ) : !item.academicPackageEntitlements && !Array.isArray(item.academicPackages) && item.schoolLicenceStatus && item.schoolLicenceStatus !== "active" ? (

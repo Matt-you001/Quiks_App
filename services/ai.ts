@@ -426,6 +426,16 @@ export async function restoreSchool(request: { schoolId: string }): Promise<Scho
   return postJson("/school/owner/restore", request);
 }
 
+export async function schoolGradeProgression(schoolId: string, request:
+  | { action: "get" }
+  | { action: "naming"; classNaming: import("../types/app").SchoolClassNaming }
+  | { action: "move"; membershipId: string; expectedGrade: string; to: string }
+  | { action: "schedule"; session: string; runAt: number; students: import("../types/app").SchoolGradeProgressionCandidate[] }
+  | { action: "cancel"; planId: string }
+): Promise<import("../types/app").SchoolGradeProgressionState> {
+  return postJson("/school/admin/class-progression", { schoolId, ...request });
+}
+
 export async function updateSchoolClassNaming(request: { schoolId: string; classNaming: import("../types/app").SchoolClassNaming }): Promise<SchoolDetailsResponse["school"]> {
   return postJson("/school/admin/class-naming", request);
 }
