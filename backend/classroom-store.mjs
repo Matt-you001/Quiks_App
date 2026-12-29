@@ -1905,6 +1905,7 @@ export async function publishActivityResultsToSchool(teacherProfile, activityId,
 }
 
 export async function schoolResultsOperation(operation, scope, payload) {
+  if (operation === "visibility") return processSchoolResults(await ensureStore(), operation, scope);
   return mutateStore((store) => processSchoolResults(store, operation, scope, payload));
 }
 

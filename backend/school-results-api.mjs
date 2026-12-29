@@ -4,7 +4,7 @@ import { sendSchoolResultEmail } from "./school-email.mjs";
 import { draftSchoolReportComment } from "./school-report-comment.mjs";
 
 export async function schoolResultsRequest(principal, action, payload, dependencies = {}) {
-  const allowed = new Set(["list", "reports", "create", "update", "approve", "publish", "export", "send", "template", "template-update", "regenerate-comment"]);
+  const allowed = new Set(["list", "reports", "create", "update", "approve", "publish", "export", "send", "template", "template-update", "regenerate-comment", "visibility", "visibility-update", "release-results"]);
   if (!allowed.has(action)) throw Object.assign(new Error("Results action not found."), { statusCode: 404 });
   const scope = await (dependencies.context ?? getSchoolReportingContext)(principal, payload.schoolId);
   const operation = dependencies.operation ?? schoolResultsOperation;

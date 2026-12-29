@@ -2,23 +2,17 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import * as DocumentPicker from "expo-document-picker";
 import * as FileSystem from "expo-file-system/legacy";
-import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
 import { palette } from "../lib/theme";
 import { rt } from "../lib/recent-i18n";
 import { useAppLanguage } from "../lib/use-app-language";
+import { defaultReportTemplate, resolveReportTemplateField } from "../lib/school-report-print";
+import { printSchoolReport } from "../lib/print-school-report";
 import { approveSchoolReport, createSchoolReport, editSchoolReport, exportSchoolReport, getSchoolReports, getSchoolReportTemplate, getSchoolResults, publishSchoolReport, regenerateSchoolReportComment, sendSchoolReport, updateSchoolReportTemplate } from "../services/ai";
 import type { SchoolMembership } from "../types/app";
-import type { SchoolReport, SchoolReportTemplate, SchoolResultFilters, SchoolResultsResponse } from "../types/school-results";
+import { getSchoolResultVisibility, releaseSchoolResults, updateSchoolResultVisibility } from "../services/ai";
+import type { SchoolReport, SchoolReportTemplate, SchoolResultFilters, SchoolResultsResponse, SchoolResultVisibility } from "../types/school-results";
 
-const defaultReportTemplate: SchoolReportTemplate = {
-  templateId: "classic", name: "Classic",
-  heading: "Student Academic Report", accentColor: "#0E5C63",
-  footerNote: "Please contact the school if you have questions about this report.",
-  showClass: true, showStudentClass: true, showAdmissionNumber: true, showActivityType: false, showSubmittedDate: false,
-  showCalculation: true, showTeacherComment: true, showSignatures: true, showAverage: true, showClassPosition: false,
-  orientation: "portrait", customFields: [], ratingSections: [],
-};
 
 function Choose({ label, value, options, onChange }: { label: string; value: string; options: Array<{ id: string; name: string }>; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false);
@@ -31,48 +25,6 @@ function Button({ label, onPress, disabled = false }: { label: string; onPress: 
 }
 const statusLabel = (report: SchoolReport) => report.status === "sent" ? "Accepted by email provider" : report.status === "delivery_unknown" ? "Delivery uncertain — contact support before retrying" : report.status;
 
-function escapeHtml(value: unknown) {
-  return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[character]!);
-}
-
-function ordinal(value: number) {
-  const remainder100 = value % 100;
-  if (remainder100 >= 11 && remainder100 <= 13) return `${value}th`;
-  if (value % 10 === 1) return `${value}st`;
-  if (value % 10 === 2) return `${value}nd`;
-  if (value % 10 === 3) return `${value}rd`;
-  return `${value}th`;
-}
-
-function resolveReportTemplateField(report: SchoolReport, field: SchoolReportTemplate["customFields"][number]) {
-  if (field.source === "average") return `${report.average}%`;
-  if (field.source === "studentName") return report.studentName;
-  if (field.source === "class") return report.studentClassName ?? "";
-  if (field.source === "admissionNumber") return report.studentAdmissionNumber ?? "";
-  if (field.source === "reportTitle") return report.title;
-  return report.customFieldValues?.[field.fieldId] ?? field.defaultValue;
-}
-
-function reportSheetHtml(report: SchoolReport) {
-  const template = { ...defaultReportTemplate, ...report.template };
-  const headers = ["Subject", "Activity", ...(template.showClass ? ["Class"] : []), ...(template.showActivityType ? ["Type"] : []), ...(template.showSubmittedDate ? ["Date"] : []), "Report mark"];
-  const rows = report.rows.map((row) => `<tr><td>${escapeHtml(row.subject)}</td><td>${escapeHtml(row.title)}</td>${template.showClass ? `<td>${escapeHtml(row.className)}</td>` : ""}${template.showActivityType ? `<td>${escapeHtml(row.type)}</td>` : ""}${template.showSubmittedDate ? `<td>${escapeHtml(new Date(row.submittedAt).toLocaleDateString())}</td>` : ""}<td>${escapeHtml(row.adjustedScore ?? row.score)}%</td></tr>`).join("");
-  const customFields = template.customFields.length ? `<div class="additional-fields">${template.customFields.map((field) => `<div><strong>${escapeHtml(field.label)}:</strong> ${escapeHtml(resolveReportTemplateField(report, field) ?? "")}</div>`).join("")}</div>` : "";
-  const ratingSections = template.ratingSections.map((section) => `<section class="ratings"><h3>${escapeHtml(section.title)}</h3><table><thead><tr><th>Item</th><th>Entry</th></tr></thead><tbody>${section.items.map((item) => `<tr><td>${escapeHtml(item.label)}</td><td>${escapeHtml(report.ratingValues?.[`${section.sectionId}:${item.itemId}`] ?? "")}</td></tr>`).join("")}</tbody></table></section>`).join("");
-  const signature = (name: string | undefined, label: string) => `<div class="signature"><div class="line">${escapeHtml(name || "")}</div><strong>${escapeHtml(label)}</strong><div>Date: __________________</div></div>`;
-  const logo = template.logoDataUrl
-    ? `<div class="school-logo"><img src="${escapeHtml(template.logoDataUrl)}" alt="${escapeHtml(template.logoAltText || "School logo")}"></div>`
-    : report.reportId === "sample-report" ? `<div class="school-logo-placeholder"><strong>School Logo</strong><span>Upload your school logo in the template setup</span></div>` : "";
-  const classPosition = template.showClassPosition
-    ? ` &nbsp; <strong>Class Position:</strong> ${report.classPosition && report.classSize ? `${escapeHtml(ordinal(report.classPosition))} of ${escapeHtml(report.classSize)}` : "Not available"}`
-    : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(report.title)}</title><style>
-    @page{size:A4 ${escapeHtml(template.orientation)};margin:18mm}:root{--accent:${escapeHtml(template.accentColor)}}body{font-family:Arial,sans-serif;color:#183c48;font-size:12px;border-top:7px solid var(--accent);padding-top:16px}h1,h2{text-align:center;margin:4px}h1{color:var(--accent)}.school-logo{text-align:center;margin:0 auto 8px}.school-logo img{display:inline-block;max-width:110px;max-height:90px;object-fit:contain}.school-logo-placeholder{width:120px;height:76px;margin:0 auto 10px;border:2px dashed #8aa1aa;border-radius:8px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:#587180;gap:5px}.school-logo-placeholder span{font-size:9px;line-height:1.2;padding:0 6px}.report-heading{text-transform:uppercase;letter-spacing:1px}.meta{text-align:center;margin:12px 0 22px}table{width:100%;border-collapse:collapse;margin:18px 0}th,td{border:1px solid #8aa1aa;padding:8px;text-align:left}th{background:#eaf4f6;color:var(--accent)}.average{font-size:16px;font-weight:bold;color:var(--accent)}.additional-fields{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 28px;border:1px solid #8aa1aa;padding:12px;margin:16px 0}.ratings{break-inside:avoid}.ratings h3{color:var(--accent);margin-bottom:0}.ratings table{margin-top:8px}.comment{border:1px solid #8aa1aa;min-height:60px;padding:10px;line-height:1.5}.signatures{display:flex;gap:50px;margin-top:60px}.signature{flex:1;text-align:center}.line{border-bottom:1px solid #183c48;min-height:24px;margin-bottom:7px}.footer{margin-top:40px;text-align:center;color:#587180;font-size:10px}@media print{button{display:none}}
-  </style></head><body>${logo}<h1>${escapeHtml(report.schoolName)}</h1><h2 class="report-heading">${escapeHtml(template.heading)}</h2><h2>${escapeHtml(report.title)}</h2><div class="meta"><strong>Student:</strong> ${escapeHtml(report.studentName)}${template.showStudentClass && report.studentClassName ? ` &nbsp; <strong>Class:</strong> ${escapeHtml(report.studentClassName)}` : ""}${template.showAdmissionNumber && report.studentAdmissionNumber ? ` &nbsp; <strong>Admission No:</strong> ${escapeHtml(report.studentAdmissionNumber)}` : ""}${classPosition}</div>
-  <table><thead><tr>${headers.map((header) => `<th>${escapeHtml(header)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>
-  ${template.showAverage ? `<p class="average">Average: ${escapeHtml(report.average)}%</p>` : ""}${template.showCalculation ? `<p>${escapeHtml(report.calculation)}</p>` : ""}${customFields}${ratingSections}${template.showTeacherComment ? `<h3>Teacher's comment</h3><div class="comment">${escapeHtml(report.comment || "No additional comment.")}</div>` : ""}
-  ${template.showSignatures ? `<div class="signatures">${signature(report.teacherName, "Class Teacher's signature")}${signature(report.principalName, "Principal / Head Teacher's signature")}</div>` : ""}${template.footerNote ? `<div class="footer">${escapeHtml(template.footerNote)}</div>` : ""}</body></html>`;
-}
 
 interface SampleReportContext {
   schoolId: string;
@@ -131,6 +83,13 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
   const [dirty, setDirty] = useState(false); const [reviewed, setReviewed] = useState(false);
   const [confirmSend, setConfirmSend] = useState(false);
   const [confirmPublish, setConfirmPublish] = useState(false);
+  const [visibility, setVisibility] = useState<SchoolResultVisibility>("any_time");
+  const [savedVisibility, setSavedVisibility] = useState<SchoolResultVisibility | null>(null);
+  const [visibilityMessage, setVisibilityMessage] = useState("");
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [releaseFrom, setReleaseFrom] = useState("");
+  const [releaseTo, setReleaseTo] = useState("");
+  const [releaseError, setReleaseError] = useState("");
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   const students = memberships.filter((member) => member.role === "student");
   const previewStudent = students.find((member) => member.status === "active") ?? students[0];
@@ -159,7 +118,8 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
     finally { setBusy(false); }
   }
   async function load(next = applied, page = 1) {
-    const [register, saved, design] = await Promise.all([getSchoolResults(schoolId, next, page), getSchoolReports(schoolId), getSchoolReportTemplate(schoolId)]);
+    const [register, saved, design, policy] = await Promise.all([getSchoolResults(schoolId, next, page), getSchoolReports(schoolId), getSchoolReportTemplate(schoolId), getSchoolResultVisibility(schoolId)]);
+    setVisibility(policy.mode); setSavedVisibility(policy.mode);
     const activeTemplate = design.templates.find((entry) => entry.templateId === design.activeTemplateId) ?? design.templates[0] ?? defaultReportTemplate;
     setData(register); setReports(saved.reports); setTemplates(design.templates); setActiveTemplateId(activeTemplate.templateId); setTemplate(activeTemplate); setApplied(next);
   }
@@ -193,7 +153,7 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
     }
   }
   async function printReport(report: SchoolReport) {
-    await Print.printAsync({ html: reportSheetHtml(report) });
+    await printSchoolReport(report);
   }
   async function chooseTemplateLogo() {
     const result = await DocumentPicker.getDocumentAsync({
@@ -222,26 +182,23 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
     setTemplateMessage("Logo added to this design. Save the template to keep it.");
   }
   async function previewTemplate() {
-    const html = reportSheetHtml(sampleReportForTemplate(template, sampleContext));
-    if (Platform.OS === "web") {
-      const previewWindow = window.open("", "_blank");
-      if (!previewWindow) throw new Error("Allow pop-ups for Quiks so the report preview can open.");
-      previewWindow.opener = null;
-      previewWindow.document.open();
-      previewWindow.document.write(html.replace(
-        "</body>",
-        `<div class="preview-actions"><button type="button" onclick="window.print()">Print / Save this preview</button></div><style>.preview-actions{position:fixed;right:18px;bottom:18px}.preview-actions button{border:0;border-radius:10px;background:${escapeHtml(template.accentColor)};color:white;font-weight:700;padding:12px 16px;box-shadow:0 5px 18px #0003;cursor:pointer}@media print{.preview-actions{display:none}}</style></body>`
-      ));
-      previewWindow.document.close();
-      previewWindow.focus();
-      return;
-    }
-    await Print.printAsync({ html });
+    await printSchoolReport(sampleReportForTemplate(template, sampleContext));
   }
   const editable = Boolean(selected && !selected.studentPublishedAt && ["draft", "approved"].includes(selected.status));
   return <View style={styles.card}>
     <Text style={styles.heading}>School results register</Text><Text style={styles.copy}>Results appear here only after the class teacher submits an activity or an externally entered class result to the school portal. Latest attempt means the latest teacher-submitted result for each student and activity within the selected dates.</Text>
     <Text style={styles.warning}>Objective marks are calculated by the backend. Written and external marks are supplied by the class teacher. Review them before issuing reports.</Text>
+    {savedVisibility ? <View style={styles.configCard}>
+      <Text style={styles.heading}>Student results setup</Text>
+      <Choose label="When can students view results?" value={visibility} options={[{ id: "any_time", name: "Any time" }, { id: "when_released", name: "When released" }]} onChange={(value) => { setVisibility(value as SchoolResultVisibility); setVisibilityMessage(""); }}/>
+      <Text style={styles.copy}>{visibility === "any_time" ? "Students can see finalized marks in the school portal as teachers submit them." : "Marks submitted to the school portal stay hidden there until you release them. New submissions stay hidden after each release."} This setting does not affect results in Classroom.</Text>
+      <Button label="Save results visibility" disabled={busy || savedVisibility === visibility} onPress={() => void run(async () => {
+        const saved = await updateSchoolResultVisibility(schoolId, visibility);
+        setSavedVisibility(saved.mode); setVisibility(saved.mode); setVisibilityMessage("Results visibility saved.");
+      })}/>
+      {savedVisibility === "when_released" ? <Button label="Release result" disabled={busy || visibility !== savedVisibility} onPress={() => { setReleaseFrom(from); setReleaseTo(to); setReleaseError(""); setReleaseOpen(true); }}/> : null}
+      {visibilityMessage ? <Text accessibilityLiveRegion="polite" style={styles.copy}>{visibilityMessage}</Text> : null}
+    </View> : null}
     <View style={styles.row}>
       <Choose label="Student" value={filters.studentMembershipId ?? ""} options={[{ id: "", name: "All students" }, ...students.map((member) => ({ id: member.membershipId, name: member.displayName }))]} onChange={(value) => setFilters({ ...filters, studentMembershipId: value })}/>
       <Choose label="Class" value={filters.classId ?? ""} options={[{ id: "", name: "All classes" }, ...data?.classes ?? []]} onChange={(value) => setFilters({ ...filters, classId: value })}/>
@@ -348,12 +305,37 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
       )}
       {selected.status === "draft" && <><View style={styles.row}><Switch accessibilityLabel="I have reviewed this report" value={reviewed} onValueChange={setReviewed}/><Text style={styles.copy}>I have reviewed the marks, corrections and recipient.</Text></View><Button label="Approve reviewed report" disabled={busy || dirty || !reviewed} onPress={() => void run(() => acceptUpdate(() => approveSchoolReport(schoolId, selected)))}/></>}
       <View style={styles.row}><Button label="Print / Save report sheet" disabled={busy || dirty} onPress={() => void run(() => printReport(selected))}/><Button label="Export CSV" disabled={busy || dirty} onPress={() => void run(() => download(selected))}/><Button label="Send report by email" disabled={busy || dirty || selected.status !== "approved"} onPress={() => setConfirmSend(true)}/></View>
-      {selected.studentPublishedAt || (selected.status === "sent" && selected.recipientType !== "guardian") ? <Text style={styles.copy}>Available to the student in My schools → View my results.</Text> : selected.status === "approved" || (selected.status === "sent" && selected.recipientType === "guardian") ? <Button label="Publish to student’s app" disabled={busy || dirty} onPress={() => setConfirmPublish(true)}/> : null}
+      {selected.studentPublishedAt ? <Text style={styles.copy}>Released to the student in My schools → View my results.</Text> : ["approved", "sent", "delivery_unknown"].includes(selected.status) ? <Button label="Release to student’s app" disabled={busy || dirty} onPress={() => setConfirmPublish(true)}/> : null}
       {selected.delivery && <Text style={styles.copy}>Email: {selected.delivery.status === "sent" ? "Accepted by the email provider; inbox delivery is not confirmed." : selected.delivery.status === "not_configured" ? "Configure RESEND_API_KEY and QUIKS_SCHOOL_EMAIL_FROM on the backend." : selected.delivery.status === "unknown" || selected.delivery.status === "sending" ? "Contact support to check the provider log before sending another copy." : "Provider rejected the message. Check email settings, then retry."}</Text>}
       <Text style={styles.label}>Audit history</Text>{selected.audit.map((event, index) => <Text style={styles.small} key={index}>{event.action} · {event.name} · {new Date(event.at).toLocaleString()}</Text>)}
     </View> : null}
-    <Modal transparent visible={confirmPublish} animationType="fade" onRequestClose={() => setConfirmPublish(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Publish this report in the app?</Text><Text style={styles.copy}>Only {selected?.studentName} can view this report from their student account. The published report is locked against edits. No email will be sent.</Text><Button label="Confirm publication" disabled={busy || dirty} onPress={() => { setConfirmPublish(false); if (selected) void run(() => acceptUpdate(() => publishSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmPublish(false)}/></View></View></Modal>
-    <Modal transparent visible={confirmSend} animationType="fade" onRequestClose={() => setConfirmSend(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Send this student's report?</Text><Text style={styles.copy}>{selected?.title} for {selected?.studentName} will be sent to {selected?.email}.{selected?.recipientType !== "guardian" ? " The report will also be available in the student’s app once accepted by the email provider." : ""}</Text><Button label="Confirm and send" disabled={busy} onPress={() => { setConfirmSend(false); if (selected) void run(() => acceptUpdate(() => sendSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmSend(false)}/></View></View></Modal>
+    <Modal transparent visible={releaseOpen} animationType="fade" onRequestClose={() => !busy && setReleaseOpen(false)}><View style={styles.overlay}><View style={styles.modal}>
+      <Text style={styles.heading}>Release school results</Text>
+      <Text style={styles.copy}>Release finalized marks for all active students whose results fall within this date range, across all subjects and classes. Each student sees only their own marks. This does not release report sheets or send emails.</Text>
+      <TextInput accessibilityLabel="Release from date" style={styles.input} value={releaseFrom} onChangeText={setReleaseFrom} placeholder="From (YYYY-MM-DD)"/>
+      <TextInput accessibilityLabel="Release through date" style={styles.input} value={releaseTo} onChangeText={setReleaseTo} placeholder="Through (YYYY-MM-DD)"/>
+      {releaseError ? <Text accessibilityRole="alert" style={styles.error}>{releaseError}</Text> : null}
+      <Button label="Confirm release" disabled={busy} onPress={() => void run(async () => {
+        setReleaseError("");
+        const parse = (value: string, end: boolean) => {
+          const day = value.trim();
+          const date = new Date(`${day}T${end ? "23:59:59.999" : "00:00:00"}`);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(date.getTime())) return NaN;
+          const [year, month, number] = day.split("-").map(Number);
+          return date.getFullYear() === year && date.getMonth() + 1 === month && date.getDate() === number ? date.getTime() : NaN;
+        };
+        const start = parse(releaseFrom, false), end = parse(releaseTo, true);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) { setReleaseError("Enter a valid start and end date in YYYY-MM-DD format."); return; }
+        try {
+          const released = await releaseSchoolResults(schoolId, start, end);
+          setVisibilityMessage(`Released ${released.releasedCount} result(s) for ${released.studentCount} student(s).`);
+          setReleaseOpen(false);
+        } catch (caught) { setReleaseError(caught instanceof Error ? caught.message : "Unable to release results."); }
+      })}/>
+      <Button label="Cancel" disabled={busy} onPress={() => setReleaseOpen(false)}/>
+    </View></View></Modal>
+    <Modal transparent visible={confirmPublish} animationType="fade" onRequestClose={() => setConfirmPublish(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Release this report in the app?</Text><Text style={styles.copy}>Only {selected?.studentName} can view this report from their student account. The released report is locked against edits. No email will be sent.</Text><Button label="Confirm publication" disabled={busy || dirty} onPress={() => { setConfirmPublish(false); if (selected) void run(() => acceptUpdate(() => publishSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmPublish(false)}/></View></View></Modal>
+    <Modal transparent visible={confirmSend} animationType="fade" onRequestClose={() => setConfirmSend(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Send this student's report?</Text><Text style={styles.copy}>{selected?.title} for {selected?.studentName} will be sent to {selected?.email}.{savedVisibility === "when_released" ? " Email does not release the report in the app." : selected?.recipientType !== "guardian" ? " The report will also be available in the student’s app once accepted by the email provider." : ""}</Text><Button label="Confirm and send" disabled={busy} onPress={() => { setConfirmSend(false); if (selected) void run(() => acceptUpdate(() => sendSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmSend(false)}/></View></View></Modal>
   </View>;
 }
 

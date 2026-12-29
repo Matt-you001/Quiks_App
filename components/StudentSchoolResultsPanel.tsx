@@ -2,14 +2,13 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { PrimaryButton } from "./PrimaryButton";
 import { palette } from "../lib/theme";
+import { ordinal } from "../lib/school-report-print";
+import { printSchoolReport } from "../lib/print-school-report";
 import { getStudentSchoolReport, getStudentSchoolResults } from "../services/ai";
 import type { StudentSchoolReport, StudentSchoolResultRow, StudentSchoolResults } from "../types/school-results";
 
 const percent = (value: number) => `${value}%`;
 const date = (value: number) => new Date(value).toLocaleDateString();
-function ordinal(value: number) {
-  return `${value}${value % 100 >= 11 && value % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[value % 10] ?? "th"}`;
-}
 
 function ResultRow({ row }: { row: StudentSchoolResultRow }) {
   const details = [row.className, row.type, row.submittedAt ? date(row.submittedAt) : undefined].filter(Boolean).join(" · ");
@@ -44,6 +43,10 @@ export function StudentSchoolResultsPanel({ schoolId }: { schoolId: string }) {
     {report ? <>
       <PrimaryButton label="Back to my results" variant="secondary" onPress={() => setReport(undefined)} compact/>
       <Text style={styles.heading}>{report.heading}</Text><Text style={styles.title}>{report.title} · {report.studentName}</Text>
+      <PrimaryButton label="Print / Save report" onPress={() => {
+        setError("");
+        void printSchoolReport(report.printSheet).catch((caught) => setError(caught instanceof Error ? caught.message : "Unable to print your report."));
+      }} compact/>
       {report.className ? <Text style={styles.copy}>Class: {report.className}</Text> : null}
       {report.admissionNumber ? <Text style={styles.copy}>Admission number: {report.admissionNumber}</Text> : null}
       {report.average != null ? <Text style={styles.title}>Overall average: {percent(report.average)}</Text> : null}
@@ -62,9 +65,9 @@ export function StudentSchoolResultsPanel({ schoolId }: { schoolId: string }) {
       {data ? <>
         {data.reports.length ? <Text style={styles.title}>Published report sheets</Text> : null}
         {data.reports.map((entry) => <PrimaryButton key={entry.reportId} label={`${entry.title} · ${date(entry.publishedAt)}`} variant="secondary" disabled={busy} onPress={() => void openReport(entry.reportId)}/>)}
-        {data.average != null ? <>
+        {data.visibility === "when_released" && !data.total ? <Text style={styles.copy}>{data.reports.length ? "Open a released report sheet to see and print its results." : "Your school hasn’t released any results for you yet."}</Text> : data.average != null ? <>
           <Text style={styles.title}>Overall activity average: {percent(data.average)}</Text>
-          <Text style={styles.copy}>Based on the latest finalized result submitted to the portal for each activity. This is not a term grade.</Text>
+          <Text style={styles.copy}>{data.visibility === "when_released" ? "Based on the latest result released for each activity." : "Based on the latest finalized result submitted to the portal for each activity."} This is not a term grade.</Text>
           {data.subjects.map((item) => <Text key={item.subject} style={styles.copy}>{item.subject}: {percent(item.average)} · {item.count} {item.count === 1 ? "activity" : "activities"}</Text>)}
         </> : <Text style={styles.copy}>No finalized activity marks have been submitted to your school portal yet.</Text>}
         {data.rows.map((row) => <ResultRow key={row.resultId} row={row}/>)}

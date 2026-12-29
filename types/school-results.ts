@@ -81,12 +81,19 @@ export interface StudentSchoolResultRow {
   className?: string; type?: string; submittedAt?: number; pointsAwarded?: number; totalPoints?: number;
 }
 export interface StudentSchoolResults {
+  visibility: SchoolResultVisibility;
   studentName: string; page: number; total: number; average: number | null;
   rows: StudentSchoolResultRow[];
   subjects: Array<{ subject: string; count: number; average: number }>;
   reports: Array<{ reportId: string; title: string; publishedAt: number }>;
 }
+export type SchoolResultVisibility = "any_time" | "when_released";
+export type SchoolReportPrintSheet = Pick<SchoolReport, "reportId" | "schoolName" | "title" | "studentName"> &
+  Partial<Pick<SchoolReport, "studentClassName" | "studentAdmissionNumber" | "average" | "comment" | "calculation" | "classPosition" | "classSize" | "teacherName" | "principalName" | "template" | "customFieldValues" | "ratingValues">> & {
+    rows: Array<Pick<SchoolResultRow, "subject" | "title" | "score"> & Partial<Pick<SchoolResultRow, "className" | "type" | "submittedAt" | "adjustedScore">>>;
+  };
 export interface StudentSchoolReport {
+  printSheet: SchoolReportPrintSheet;
   title: string; heading: string; studentName: string;
   className?: string; admissionNumber?: string; average?: number; comment?: string;
   classPosition?: number; classSize?: number; teacherName?: string; principalName?: string;

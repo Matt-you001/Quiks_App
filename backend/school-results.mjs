@@ -186,11 +186,24 @@ const studentResult = (row, useReportMark = false) => ({
   submittedAt: row.submittedAt, score: useReportMark ? row.adjustedScore ?? row.score : row.score,
   ...(useReportMark && row.adjustedScore != null ? {} : { pointsAwarded: row.pointsAwarded, totalPoints: row.totalPoints }),
 });
+const resultVisibility = (store, schoolId) => store.schoolResultVisibility?.[schoolId]?.mode === "when_released" ? "when_released" : "any_time";
+
+function latestFinalized(rows) {
+  const seen = new Set();
+  return rows.filter((row) => {
+    const key = `${row.studentMembershipId}:${row.activityId}`;
+    if (row.gradingStatus === "awaiting_marking" || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 export function readStudentSchoolResults(store, scope, payload = {}) {
   const { school, student } = scope;
+  const visibility = resultVisibility(store, school.id);
   const reports = Object.values(store.schoolReports ?? {}).filter((report) => report.schoolId === school.id &&
-    report.studentMembershipId === student.membershipId && (report.studentPublishedAt || (report.status === "sent" && report.recipientType !== "guardian")));
+    report.studentMembershipId === student.membershipId &&
+    (report.studentPublishedAt || (visibility === "any_time" && report.status === "sent" && report.recipientType !== "guardian")));
   if (payload.reportId != null) {
     const report = reports.find((entry) => entry.reportId === payload.reportId);
     if (!report) fail("Published report not found.", 404);
@@ -211,13 +224,32 @@ export function readStudentSchoolResults(store, scope, payload = {}) {
         className: template.showClass ? row.className : undefined, type: template.showActivityType ? row.type : undefined,
         submittedAt: template.showSubmittedDate ? row.submittedAt : undefined,
       })),
+      printSheet: {
+        reportId: report.reportId, schoolName: report.schoolName, title: report.title, studentName: report.studentName,
+        studentClassName: template.showStudentClass || template.customFields?.some((field) => field.source === "class") ? report.studentClassName : undefined,
+        studentAdmissionNumber: template.showAdmissionNumber || template.customFields?.some((field) => field.source === "admissionNumber") ? report.studentAdmissionNumber : undefined,
+        average: template.showAverage || template.customFields?.some((field) => field.source === "average") ? report.average : undefined,
+        comment: template.showTeacherComment ? report.comment : undefined,
+        calculation: template.showCalculation ? report.calculation : undefined,
+        classPosition: template.showClassPosition ? report.classPosition : undefined,
+        classSize: template.showClassPosition ? report.classSize : undefined,
+        teacherName: template.showSignatures ? report.teacherName : undefined, principalName: template.showSignatures ? report.principalName : undefined,
+        template, customFieldValues: report.customFieldValues, ratingValues: report.ratingValues,
+        rows: report.rows.map((row) => ({
+          subject: row.subject, title: row.title, score: row.adjustedScore ?? row.score,
+          className: template.showClass ? row.className : undefined, type: template.showActivityType ? row.type : undefined,
+          submittedAt: template.showSubmittedDate ? row.submittedAt : undefined,
+        })),
+      },
     } };
   }
   const page = payload.page ?? 1;
   if (!Number.isSafeInteger(page) || page < 1) fail("Invalid results page.");
-  const seen = new Set();
-  const rows = selectedResults(store, school.id, { studentMembershipId: student.membershipId, attempts: "all" })
-    .filter((row) => row.gradingStatus !== "awaiting_marking" && !seen.has(row.activityId) && seen.add(row.activityId));
+  const rows = visibility === "when_released"
+    ? latestFinalized(Object.values(store.schoolReleasedResults?.[school.id] ?? {})
+      .filter((row) => row.studentMembershipId === student.membershipId)
+      .sort((a, b) => b.submittedAt - a.submittedAt || b.attemptNumber - a.attemptNumber || b.resultId.localeCompare(a.resultId)))
+    : latestFinalized(selectedResults(store, school.id, { studentMembershipId: student.membershipId, attempts: "all" }));
   const groups = new Map();
   for (const row of rows) {
     const group = groups.get(row.subject) ?? [];
@@ -225,7 +257,7 @@ export function readStudentSchoolResults(store, scope, payload = {}) {
     groups.set(row.subject, group);
   }
   return {
-    studentName: student.displayName, page, total: rows.length, average: rows.length ? average(rows) : null,
+    studentName: student.displayName, visibility, page, total: rows.length, average: rows.length ? average(rows) : null,
     rows: rows.slice((page - 1) * 50, page * 50).map((row) => studentResult(row)),
     subjects: [...groups].map(([subject, items]) => ({ subject, count: items.length, average: average(items) })).sort((a, b) => a.subject.localeCompare(b.subject)),
     reports: reports.sort((a, b) => (b.studentPublishedAt ?? b.updatedAt) - (a.studentPublishedAt ?? a.updatedAt))
@@ -234,7 +266,37 @@ export function readStudentSchoolResults(store, scope, payload = {}) {
 }
 
 export function processSchoolResults(store, operation, scope, payload = {}) {
+  if (operation === "visibility") return { mode: resultVisibility(store, scope.school.id) };
+  if (operation === "visibility-update") {
+    if (!["any_time", "when_released"].includes(payload.mode)) fail("Choose a valid student results visibility option.");
+    store.schoolResultVisibility ??= {};
+    store.schoolResultVisibility[scope.school.id] = { mode: payload.mode, updatedAt: Date.now(), updatedBy: scope.principal.principalId };
+    return { mode: payload.mode };
+  }
   backfillSchoolResults(store);
+  if (operation === "release-results") {
+    if (resultVisibility(store, scope.school.id) !== "when_released") fail("Set student results visibility to When released first.", 409);
+    const { from, to, confirm } = payload;
+    if (confirm !== true || !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to) fail("Confirm a valid date range before releasing results.");
+    const eligible = new Set(scope.memberships.filter((member) => member.role === "student" && member.status === "active").map((member) => member.membershipId));
+    const rows = latestFinalized(selectedResults(store, scope.school.id, { from, to, attempts: "all" })).filter((row) => eligible.has(row.studentMembershipId));
+    const released = store.schoolReleasedResults?.[scope.school.id] ?? {};
+    const changed = rows.filter((row) => {
+      const old = released[row.resultId];
+      return !old || old.score !== row.score || old.pointsAwarded !== row.pointsAwarded || old.totalPoints !== row.totalPoints;
+    });
+    if (!changed.length) fail("No new finalized results match those dates.");
+    store.schoolReleasedResults ??= {};
+    const now = Date.now();
+    store.schoolReleasedResults[scope.school.id] = {
+      ...released,
+      ...Object.fromEntries(changed.map((row) => [row.resultId, {
+        ...studentResult(row), studentMembershipId: row.studentMembershipId, activityId: row.activityId,
+        attemptNumber: row.attemptNumber, releasedAt: now, releasedBy: scope.principal.principalId,
+      }])),
+    };
+    return { releasedCount: changed.length, studentCount: new Set(changed.map((row) => row.studentMembershipId)).size };
+  }
   if (operation === "template") {
     return clone(reportTemplateConfiguration(store, scope.school.id));
   }
@@ -397,7 +459,7 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
     if (report.status !== "draft" || payload.reviewed !== true) fail("Review and save this draft before approving it.");
     report.status = "approved"; report.revision += 1; report.updatedAt = Date.now(); audit(report, scope, "approved");
   } else if (operation === "publish") {
-    if (!(report.status === "approved" || (report.status === "sent" && report.recipientType === "guardian")) || payload.confirm !== true || report.studentPublishedAt) fail("Approve and confirm publication of a report that has not been published.", 409);
+    if (!["approved", "sent", "delivery_unknown"].includes(report.status) || payload.confirm !== true || report.studentPublishedAt) fail("Approve and confirm publication of a report that has not been published.", 409);
     if (currentMember(scope, report.studentMembershipId).status !== "active") fail("The student must have an active school membership.");
     report.studentPublishedAt = Date.now();
     report.updatedAt = report.studentPublishedAt;
