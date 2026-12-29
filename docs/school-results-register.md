@@ -30,6 +30,10 @@ Every results endpoint verifies Firebase identity and school-administration acce
 
 Email uses the existing backend `RESEND_API_KEY` and `QUIKS_SCHOOL_EMAIL_FROM`; no additional secret is embedded in the client. The sender domain must be configured in Resend. Review is followed by a separate recipient-confirmation step; exports do not send email.
 
+Students with an active membership can open **Quiks School → My schools → View my results**. This shows their own latest finalized marks submitted to the portal for each activity (including teacher-entered results), with subject and overall activity averages. These averages are not official weighted term grades. The server derives the student identity from the signed-in account, not from any learner ID in the request.
+
+Administrators can approve a report, then choose **Publish to student’s app** and confirm. Publication does not require email and locks the issued report against editing. Reports emailed to the student are also visible once the provider accepts them; guardian-only reports require separate in-app publication. Drafts and approved but unreleased reports stay private.
+
 The backend persists a send intent and idempotency key before calling the provider. Concurrent duplicate requests are rejected. A successful provider response means **accepted for sending**, not confirmed inbox delivery. A timeout/uncertain response or interrupted send stays locked: check the Resend dashboard and the report's ID/audit trail before deciding on any resend. No automated retry is performed for an uncertain outcome. Explicit provider failures or missing configuration leave the approved report available for retry after correction.
 
 Reference: [Resend Send Email API](https://resend.com/docs/api-reference/emails/send-email).

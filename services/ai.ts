@@ -338,6 +338,15 @@ export function createSchoolReport(schoolId: string, studentMembershipId: string
 export function editSchoolReport(schoolId: string, edit: SchoolReportEdit): Promise<{ report: SchoolReport }> {
   return postJson("/school/admin/results/update", { schoolId, ...edit });
 }
+export function getStudentSchoolResults(schoolId: string, page = 1): Promise<import("../types/school-results").StudentSchoolResults> {
+  return postJson("/school/student/results", { schoolId, page });
+}
+export function getStudentSchoolReport(schoolId: string, reportId: string): Promise<{ report: import("../types/school-results").StudentSchoolReport }> {
+  return postJson("/school/student/results", { schoolId, reportId });
+}
+export function publishSchoolReport(schoolId: string, report: SchoolReport): Promise<{ report: SchoolReport }> {
+  return postJson("/school/admin/results/publish", { schoolId, reportId: report.reportId, revision: report.revision, confirm: true });
+}
 export function approveSchoolReport(schoolId: string, report: SchoolReport): Promise<{ report: SchoolReport }> {
   return postJson("/school/admin/results/approve", { schoolId, reportId: report.reportId, revision: report.revision, reviewed: true });
 }

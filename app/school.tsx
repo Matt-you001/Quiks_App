@@ -2,6 +2,7 @@ import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { AppBackground } from "../components/AppBackground";
+import { StudentSchoolResultsPanel } from "../components/StudentSchoolResultsPanel";
 import { getSchoolAdminDetails, getSchoolMemberships, getSchoolOwnerDashboard } from "../services/ai";
 import { readAppState } from "../lib/storage";
 import { getAcademicPackageAccess } from "../lib/academic-packages";
@@ -13,6 +14,7 @@ export default function QuiksSchoolScreen() {
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [openResults, setOpenResults] = useState<string | null>(null);
   const [isOwner, setIsOwner] = useState(false);
   const [hasSavedSchoolAdminProfile, setHasSavedSchoolAdminProfile] = useState(false);
 
@@ -75,8 +77,11 @@ export default function QuiksSchoolScreen() {
         {memberships.map((item) => {
           const access = getAcademicPackageAccess(item, "academic.school");
           const administrationActive = item.administrationLicence?.status === "active";
+          const canViewResults = !loading && !error && item.role === "student" && item.status === "active";
+          const resultsOpen = canViewResults && openResults === item.membershipId;
           return (
-          <View key={item.membershipId} style={styles.membership}>
+          <View key={item.membershipId}>
+          <View style={styles.membership}>
             <View style={styles.flex}>
               <Text style={styles.memberName}>{item.schoolName}</Text>
               <Text style={styles.meta}>{item.role.replace("_", " ")} · {item.status}</Text>
@@ -90,6 +95,9 @@ export default function QuiksSchoolScreen() {
             {item.role === "school_admin" && item.status === "active" ? (
               <Pressable style={styles.smallButton} onPress={() => router.push({ pathname: "/school-admin", params: { schoolId: item.schoolId } } as never)}><Text style={styles.smallText}>Manage</Text></Pressable>
             ) : null}
+            {canViewResults ? <Pressable accessibilityRole="button" accessibilityState={{ expanded: resultsOpen }} style={styles.smallButton} onPress={() => setOpenResults(resultsOpen ? null : item.membershipId)}><Text style={styles.smallText}>{resultsOpen ? "Hide results" : "View my results"}</Text></Pressable> : null}
+          </View>
+          {resultsOpen ? <StudentSchoolResultsPanel key={item.membershipId} schoolId={item.schoolId}/> : null}
           </View>
         );})}
       </View>

@@ -1300,6 +1300,17 @@ export async function getSchoolAdministrationContext(principal, schoolId) {
   };
 }
 
+export async function getStudentSchoolResultsContext(principal, schoolId) {
+  const store = await ensureStore();
+  const school = typeof schoolId === "string" && Object.hasOwn(store.schools, schoolId) ? store.schools[schoolId] : null;
+  const member = school && !school.archivedAt && membershipsForSchool(store, schoolId).find((entry) =>
+    entry.role === "student" && entry.status === "active" &&
+    (entry.principalId ? entry.principalId === principal?.principalId : principal?.emailVerified && principal.email && entry.email === principal.email)
+  );
+  if (!member) throw Object.assign(new Error("Sign in with your active student account for this school to view results."), { statusCode: 403 });
+  return { school: { id: schoolId, name: school.name }, student: { membershipId: member.membershipId, displayName: member.displayName } };
+}
+
 export async function getSchoolReportingContext(principal, schoolId) {
   const store = await ensureStore();
   requireSchoolAdmin(store, schoolId, principal);

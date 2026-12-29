@@ -72,8 +72,28 @@ export interface SchoolReport {
   classPosition?: number; classSize?: number;
   status: "draft" | "approved" | "sending" | "sent" | "delivery_unknown";
   createdAt: number; updatedAt: number;
+  studentPublishedAt?: number;
   audit: Array<{ action: string; at: number; name: string; principalId: string }>;
   delivery: null | { status: string; messageId?: string; startedAt: number; finishedAt?: number };
+}
+export interface StudentSchoolResultRow {
+  resultId: string; title: string; subject: string; score: number;
+  className?: string; type?: string; submittedAt?: number; pointsAwarded?: number; totalPoints?: number;
+}
+export interface StudentSchoolResults {
+  studentName: string; page: number; total: number; average: number | null;
+  rows: StudentSchoolResultRow[];
+  subjects: Array<{ subject: string; count: number; average: number }>;
+  reports: Array<{ reportId: string; title: string; publishedAt: number }>;
+}
+export interface StudentSchoolReport {
+  title: string; heading: string; studentName: string;
+  className?: string; admissionNumber?: string; average?: number; comment?: string;
+  classPosition?: number; classSize?: number; teacherName?: string; principalName?: string;
+  calculation?: string; footerNote?: string;
+  fields: Array<{ label: string; value: string }>;
+  sections: Array<{ title: string; items: Array<{ label: string; value: string }> }>;
+  rows: StudentSchoolResultRow[];
 }
 export interface SchoolReportEdit {
   reportId: string; revision: number; comment: string; teacherName?: string; principalName?: string;

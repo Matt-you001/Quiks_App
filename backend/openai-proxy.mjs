@@ -56,7 +56,7 @@ import {
   searchPastQuestionLibrary,
 } from "./past-question-store.mjs";
 import { authenticateClassroomRequest } from "./classroom-auth.mjs";
-import { schoolResultsRequest } from "./school-results-api.mjs";
+import { schoolResultsRequest, studentSchoolResultsRequest } from "./school-results-api.mjs";
 import { schoolClassroomsRequest } from "./school-classrooms-api.mjs";
 import { schoolAdministrationRequest } from "./school-administration-api.mjs";
 import { schoolAcademicPackagesRequest } from "./school-academic-packages-api.mjs";
@@ -4502,6 +4502,12 @@ const server = http.createServer(async (request, response) => {
 
     if (url.pathname.startsWith("/school/admin/classes/")) {
       sendJson(response, 200, await schoolClassroomsRequest(await requireFirebasePrincipal(request), url.pathname.split("/").at(-1), body));
+      return;
+    }
+
+    if (url.pathname === "/school/student/results") {
+      response.setHeader("Cache-Control", "private, no-store");
+      sendJson(response, 200, await studentSchoolResultsRequest(await requireFirebasePrincipal(request), body));
       return;
     }
 

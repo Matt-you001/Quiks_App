@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { CLASSROOM_RESET_VERSION, migrateClassroomTestData } from "./classroom-migration.mjs";
-import { captureSchoolResult, backfillSchoolResults, processSchoolResults } from "./school-results.mjs";
+import { captureSchoolResult, backfillSchoolResults, processSchoolResults, readStudentSchoolResults } from "./school-results.mjs";
 import { schoolClassroomOperation, teacherSchoolClassOperation, newClassCode } from "./school-classrooms.mjs";
 import { createOfflineExamPackages } from "./offline-exam-packages.mjs";
 import { validateLessonNoteAttachment } from "./lesson-note-documents.mjs";
@@ -1906,6 +1906,10 @@ export async function publishActivityResultsToSchool(teacherProfile, activityId,
 
 export async function schoolResultsOperation(operation, scope, payload) {
   return mutateStore((store) => processSchoolResults(store, operation, scope, payload));
+}
+
+export async function studentSchoolResults(scope, payload) {
+  return readStudentSchoolResults(await ensureStore(), scope, payload);
 }
 
 export async function schoolClassroomsOperation(action, scope, payload) {

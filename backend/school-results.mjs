@@ -129,7 +129,7 @@ export function backfillSchoolResults(store) {
 
 function selectedResults(store, schoolId, filters = {}) {
   if (!filters || typeof filters !== "object" || Array.isArray(filters)) fail("Invalid result filters.");
-  let rows = Object.values(store.schoolResults).filter((row) => row.schoolId === schoolId && Number.isFinite(Number(row.schoolRecordedAt ?? row.teacherSubmittedAt)));
+  let rows = Object.values(store.schoolResults ?? {}).filter((row) => row.schoolId === schoolId && Number.isFinite(Number(row.schoolRecordedAt ?? row.teacherSubmittedAt)));
   for (const key of ["classId", "studentMembershipId", "subject", "type", "appVariant"]) {
     if (filters[key]) rows = rows.filter((row) => row[key] === filters[key]);
   }
@@ -179,6 +179,58 @@ function csvCell(value) {
 function email(value) {
   const normalized = String(value ?? "").trim().toLowerCase();
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) ? normalized : "";
+}
+
+const studentResult = (row, useReportMark = false) => ({
+  resultId: row.resultId, className: row.className, title: row.title, subject: row.subject, type: row.type,
+  submittedAt: row.submittedAt, score: useReportMark ? row.adjustedScore ?? row.score : row.score,
+  ...(useReportMark && row.adjustedScore != null ? {} : { pointsAwarded: row.pointsAwarded, totalPoints: row.totalPoints }),
+});
+
+export function readStudentSchoolResults(store, scope, payload = {}) {
+  const { school, student } = scope;
+  const reports = Object.values(store.schoolReports ?? {}).filter((report) => report.schoolId === school.id &&
+    report.studentMembershipId === student.membershipId && (report.studentPublishedAt || (report.status === "sent" && report.recipientType !== "guardian")));
+  if (payload.reportId != null) {
+    const report = reports.find((entry) => entry.reportId === payload.reportId);
+    if (!report) fail("Published report not found.", 404);
+    const template = report.template ?? DEFAULT_SCHOOL_REPORT_TEMPLATES[0];
+    const fieldValues = { average: `${report.average}%`, studentName: report.studentName, class: report.studentClassName, admissionNumber: report.studentAdmissionNumber, reportTitle: report.title };
+    return { report: {
+      title: report.title, heading: template.heading, studentName: report.studentName,
+      className: template.showStudentClass ? report.studentClassName : undefined,
+      admissionNumber: template.showAdmissionNumber ? report.studentAdmissionNumber : undefined,
+      average: template.showAverage ? report.average : undefined, comment: template.showTeacherComment ? report.comment : undefined,
+      classPosition: template.showClassPosition ? report.classPosition : undefined, classSize: template.showClassPosition ? report.classSize : undefined,
+      teacherName: template.showSignatures ? report.teacherName : undefined, principalName: template.showSignatures ? report.principalName : undefined,
+      calculation: template.showCalculation ? report.calculation : undefined, footerNote: template.footerNote,
+      fields: (template.customFields ?? []).map((field) => ({ label: field.label, value: field.source === "custom" ? report.customFieldValues?.[field.fieldId] ?? field.defaultValue : fieldValues[field.source] ?? "" })),
+      sections: (template.ratingSections ?? []).map((section) => ({ title: section.title, items: section.items.map((item) => ({ label: item.label, value: report.ratingValues?.[`${section.sectionId}:${item.itemId}`] ?? "" })) })),
+      rows: report.rows.map((row) => ({
+        ...studentResult(row, true),
+        className: template.showClass ? row.className : undefined, type: template.showActivityType ? row.type : undefined,
+        submittedAt: template.showSubmittedDate ? row.submittedAt : undefined,
+      })),
+    } };
+  }
+  const page = payload.page ?? 1;
+  if (!Number.isSafeInteger(page) || page < 1) fail("Invalid results page.");
+  const seen = new Set();
+  const rows = selectedResults(store, school.id, { studentMembershipId: student.membershipId, attempts: "all" })
+    .filter((row) => row.gradingStatus !== "awaiting_marking" && !seen.has(row.activityId) && seen.add(row.activityId));
+  const groups = new Map();
+  for (const row of rows) {
+    const group = groups.get(row.subject) ?? [];
+    group.push(row);
+    groups.set(row.subject, group);
+  }
+  return {
+    studentName: student.displayName, page, total: rows.length, average: rows.length ? average(rows) : null,
+    rows: rows.slice((page - 1) * 50, page * 50).map((row) => studentResult(row)),
+    subjects: [...groups].map(([subject, items]) => ({ subject, count: items.length, average: average(items) })).sort((a, b) => a.subject.localeCompare(b.subject)),
+    reports: reports.sort((a, b) => (b.studentPublishedAt ?? b.updatedAt) - (a.studentPublishedAt ?? a.updatedAt))
+      .map((report) => ({ reportId: report.reportId, title: report.title, publishedAt: report.studentPublishedAt ?? report.updatedAt })),
+  };
 }
 
 export function processSchoolResults(store, operation, scope, payload = {}) {
@@ -301,7 +353,7 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
   }
   requireRevision(report, payload);
   if (operation === "update") {
-    if (["sending", "sent", "delivery_unknown"].includes(report.status)) fail("This report is locked. Create a new report for corrections.", 409);
+    if (report.studentPublishedAt || ["sending", "sent", "delivery_unknown"].includes(report.status)) fail("This report is locked. Create a new report for corrections.", 409);
     report.comment = text(payload.comment, 2000);
     report.teacherName = text(payload.teacherName, 160);
     report.principalName = text(payload.principalName, 160);
@@ -344,6 +396,13 @@ export function processSchoolResults(store, operation, scope, payload = {}) {
   } else if (operation === "approve") {
     if (report.status !== "draft" || payload.reviewed !== true) fail("Review and save this draft before approving it.");
     report.status = "approved"; report.revision += 1; report.updatedAt = Date.now(); audit(report, scope, "approved");
+  } else if (operation === "publish") {
+    if (!(report.status === "approved" || (report.status === "sent" && report.recipientType === "guardian")) || payload.confirm !== true || report.studentPublishedAt) fail("Approve and confirm publication of a report that has not been published.", 409);
+    if (currentMember(scope, report.studentMembershipId).status !== "active") fail("The student must have an active school membership.");
+    report.studentPublishedAt = Date.now();
+    report.updatedAt = report.studentPublishedAt;
+    report.revision += 1;
+    audit(report, scope, "published_to_student");
   } else if (operation === "begin-send") {
     if (report.status !== "approved" || payload.confirm !== true) fail("Approve the report and confirm the recipient before sending.");
     const member = currentMember(scope, report.studentMembershipId);

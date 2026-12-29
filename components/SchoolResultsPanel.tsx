@@ -7,7 +7,7 @@ import * as Sharing from "expo-sharing";
 import { palette } from "../lib/theme";
 import { rt } from "../lib/recent-i18n";
 import { useAppLanguage } from "../lib/use-app-language";
-import { approveSchoolReport, createSchoolReport, editSchoolReport, exportSchoolReport, getSchoolReports, getSchoolReportTemplate, getSchoolResults, regenerateSchoolReportComment, sendSchoolReport, updateSchoolReportTemplate } from "../services/ai";
+import { approveSchoolReport, createSchoolReport, editSchoolReport, exportSchoolReport, getSchoolReports, getSchoolReportTemplate, getSchoolResults, publishSchoolReport, regenerateSchoolReportComment, sendSchoolReport, updateSchoolReportTemplate } from "../services/ai";
 import type { SchoolMembership } from "../types/app";
 import type { SchoolReport, SchoolReportTemplate, SchoolResultFilters, SchoolResultsResponse } from "../types/school-results";
 
@@ -130,6 +130,7 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
   const [ratingValues, setRatingValues] = useState<Record<string, string>>({});
   const [dirty, setDirty] = useState(false); const [reviewed, setReviewed] = useState(false);
   const [confirmSend, setConfirmSend] = useState(false);
+  const [confirmPublish, setConfirmPublish] = useState(false);
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   const students = memberships.filter((member) => member.role === "student");
   const previewStudent = students.find((member) => member.status === "active") ?? students[0];
@@ -237,7 +238,7 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
     }
     await Print.printAsync({ html });
   }
-  const editable = Boolean(selected && ["draft", "approved"].includes(selected.status));
+  const editable = Boolean(selected && !selected.studentPublishedAt && ["draft", "approved"].includes(selected.status));
   return <View style={styles.card}>
     <Text style={styles.heading}>School results register</Text><Text style={styles.copy}>Results appear here only after the class teacher submits an activity or an externally entered class result to the school portal. Latest attempt means the latest teacher-submitted result for each student and activity within the selected dates.</Text>
     <Text style={styles.warning}>Objective marks are calculated by the backend. Written and external marks are supplied by the class teacher. Review them before issuing reports.</Text>
@@ -347,10 +348,12 @@ export function SchoolResultsPanel({ schoolId, schoolName, memberships }: { scho
       )}
       {selected.status === "draft" && <><View style={styles.row}><Switch accessibilityLabel="I have reviewed this report" value={reviewed} onValueChange={setReviewed}/><Text style={styles.copy}>I have reviewed the marks, corrections and recipient.</Text></View><Button label="Approve reviewed report" disabled={busy || dirty || !reviewed} onPress={() => void run(() => acceptUpdate(() => approveSchoolReport(schoolId, selected)))}/></>}
       <View style={styles.row}><Button label="Print / Save report sheet" disabled={busy || dirty} onPress={() => void run(() => printReport(selected))}/><Button label="Export CSV" disabled={busy || dirty} onPress={() => void run(() => download(selected))}/><Button label="Send report by email" disabled={busy || dirty || selected.status !== "approved"} onPress={() => setConfirmSend(true)}/></View>
+      {selected.studentPublishedAt || (selected.status === "sent" && selected.recipientType !== "guardian") ? <Text style={styles.copy}>Available to the student in My schools → View my results.</Text> : selected.status === "approved" || (selected.status === "sent" && selected.recipientType === "guardian") ? <Button label="Publish to student’s app" disabled={busy || dirty} onPress={() => setConfirmPublish(true)}/> : null}
       {selected.delivery && <Text style={styles.copy}>Email: {selected.delivery.status === "sent" ? "Accepted by the email provider; inbox delivery is not confirmed." : selected.delivery.status === "not_configured" ? "Configure RESEND_API_KEY and QUIKS_SCHOOL_EMAIL_FROM on the backend." : selected.delivery.status === "unknown" || selected.delivery.status === "sending" ? "Contact support to check the provider log before sending another copy." : "Provider rejected the message. Check email settings, then retry."}</Text>}
       <Text style={styles.label}>Audit history</Text>{selected.audit.map((event, index) => <Text style={styles.small} key={index}>{event.action} · {event.name} · {new Date(event.at).toLocaleString()}</Text>)}
     </View> : null}
-    <Modal transparent visible={confirmSend} animationType="fade" onRequestClose={() => setConfirmSend(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Send this student's report?</Text><Text style={styles.copy}>{selected?.title} for {selected?.studentName} will be sent to {selected?.email}. Only this student's included results will be shared.</Text><Button label="Confirm and send" disabled={busy} onPress={() => { setConfirmSend(false); if (selected) void run(() => acceptUpdate(() => sendSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmSend(false)}/></View></View></Modal>
+    <Modal transparent visible={confirmPublish} animationType="fade" onRequestClose={() => setConfirmPublish(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Publish this report in the app?</Text><Text style={styles.copy}>Only {selected?.studentName} can view this report from their student account. The published report is locked against edits. No email will be sent.</Text><Button label="Confirm publication" disabled={busy || dirty} onPress={() => { setConfirmPublish(false); if (selected) void run(() => acceptUpdate(() => publishSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmPublish(false)}/></View></View></Modal>
+    <Modal transparent visible={confirmSend} animationType="fade" onRequestClose={() => setConfirmSend(false)}><View style={styles.overlay}><View style={styles.modal}><Text style={styles.heading}>Send this student's report?</Text><Text style={styles.copy}>{selected?.title} for {selected?.studentName} will be sent to {selected?.email}.{selected?.recipientType !== "guardian" ? " The report will also be available in the student’s app once accepted by the email provider." : ""}</Text><Button label="Confirm and send" disabled={busy} onPress={() => { setConfirmSend(false); if (selected) void run(() => acceptUpdate(() => sendSchoolReport(schoolId, selected))); }}/><Button label="Cancel" onPress={() => setConfirmSend(false)}/></View></View></Modal>
   </View>;
 }
 
